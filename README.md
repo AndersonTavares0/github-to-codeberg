@@ -19,6 +19,7 @@ Ferramenta CLI para automatizar a migração completa de repositórios do **GitH
 - [Estrutura do Projeto](#-estrutura-do-projeto)
 - [Documentação Técnica](#-documentação-técnica)
 - [Compatibilidade](#-compatibilidade)
+- [Solução de Problemas](#️-solução-de-problemas-troubleshooting)
 - [Licença](#-licença)
 
 ---
@@ -88,11 +89,20 @@ CODEBERG_TOKEN="seu_token_do_codeberg"
 
 ### 🪟 Uso no Windows
 
-O script é totalmente compatível com Windows e foi testado nos seguintes ambientes:
+⚠️ **Atenção aos Erros Comuns:**
+- **Quebras de Linha (CRLF vs LF):** Scripts Bash exigem obrigatoriamente quebras de linha no padrão **LF**. Se o Git no Windows estiver configurado para converter para **CRLF** (`core.autocrlf = true`), você receberá erros como `\r: command not found` ou falhas de sintaxe. Para corrigir, abra o arquivo `migrate.sh` em um editor de código (como VS Code) e altere a quebra de linha de CRLF para LF, ou use o comando `dos2unix migrate.sh` no Git Bash.
+- **Permissão de Execução:** Certifique-se de dar permissão ao arquivo antes de rodar: `chmod +x migrate.sh`. Em alternativa, chame diretamente com `bash migrate.sh`.
 
-1.  **Git Bash:** (Recomendado) Abra o Git Bash, navegue até a pasta e execute `./migrate.sh`.
-2.  **WSL (Windows Subsystem for Linux):** Funciona nativamente em distribuições como Ubuntu, Debian ou Fedora dentro do WSL.
-3.  **PowerShell:** Não é compatível nativamente. Utilize o Git Bash ou WSL.
+Para rodar o script no Windows, você precisa de um ambiente que entenda Bash:
+
+1.  **Git Bash (Recomendado):**
+    * Instale o Git for Windows.
+    * Clique com o botão direito na pasta do projeto -> "Git Bash Here".
+    * Execute: `./migrate.sh <usuario/repo>`
+2.  **WSL (Windows Subsystem for Linux):**
+    * Funciona nativamente em distribuições como Ubuntu. 
+    * **Dica:** Clone o projeto dentro do sistema de arquivos do WSL (ex: `~/`) e não no `/mnt/c/` para evitar problemas de permissão.
+3.  **PowerShell / CMD:** Não rodam a sintaxe Bash nativamente. No entanto, se o Git estiver no seu PATH, você pode usar o terminal do PowerShell executando o interpretador explicitamente: `bash migrate.sh <usuario/repo>`.
 
 | Flag             | Descrição                           |
 |------------------|-------------------------------------|
@@ -134,6 +144,19 @@ github-to-codeberg/
 | Windows (WSL)         | ✅ Testado     |
 | Windows (Git Bash)    | ✅ Testado     |
 | macOS                 | ✅ Compatível  |
+
+---
+
+## 🛠️ Solução de Problemas (Troubleshooting)
+
+| Erro Comum | Causa Possível | Como Resolver |
+|------------|----------------|---------------|
+| `\r: command not found` | Finais de linha em CRLF (Windows). | Rode `dos2unix migrate.sh` ou mude para `LF` no VS Code. |
+| `Permission denied` | Falta de permissão de execução. | Rode `chmod +x migrate.sh` ou execute via `bash migrate.sh`. |
+| `HTTP 401 Unauthorized` | Tokens inválidos ou ausentes. | Verifique o arquivo `.env` e confirme se os tokens não expiraram. |
+| Repositório não encontrado | Erro de digitação no nome do repo. | Verifique o formato `<usuario>/<repo>`. |
+| O script não abre no PowerShell | PowerShell não entende `.sh`. | Rode chamando o interpretador: `bash migrate.sh usuario/repo`. |
+
 
 
 ---

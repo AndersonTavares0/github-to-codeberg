@@ -223,6 +223,30 @@ Orquestra a verificação de todas as dependências chamando `check_dependency()
 
 O script foi projetado para ser altamente portátil entre sistemas Unix-like e ambientes Windows que emulam ou fornecem suporte a Bash.
 
+### Execução no Windows
+
+Para rodar o script no Windows de forma nativa e sem erros, é imprescindível utilizar um ambiente compatível e estar atento ao formato do arquivo.
+
+⚠️ **Alertas Críticos:**
+1. **Quebra de Linha (CRLF vs LF):** É o erro mais comum no Windows. Scripts Bash devem usar apenas o caractere **LF** (`\n`). Se o Git estiver configurado para `core.autocrlf = true`, ele converterá o arquivo para **CRLF** (`\r\n`), gerando erros de sintaxe (ex: `\r: command not found`). Use a ferramenta `dos2unix migrate.sh` (disponível no Git Bash) ou configure seu editor de código para salvar o arquivo com finais de linha `LF`.
+2. **Permissão de Execução:** Garanta que o arquivo seja executável rodando `chmod +x migrate.sh` antes da primeira execução, ou execute com `bash migrate.sh`.
+
+O script foi validado nos seguintes cenários:
+
+1.  **Git Bash (Recomendado):**
+    - Instale o [Git for Windows](https://gitforwindows.org/).
+    - Clique com o botão direito na pasta do projeto e selecione "Git Bash Here".
+    - Verifique as permissões e execute: `./migrate.sh usuario/repo`.
+
+2.  **WSL (Windows Subsystem for Linux):**
+    - Certifique-se de ter uma distribuição (ex: Ubuntu) instalada.
+    - O script funciona de forma totalmente nativa.
+    - **Dica de Performance:** Clone o projeto dentro do sistema de arquivos nativo do WSL (ex: `~/projetos/`) e **não** no disco montado do Windows (`/mnt/c/`). Isso evita lentidão e problemas de permissão.
+
+3.  **Ambientes não suportados nativamente:**
+    - **PowerShell** e **Prompt de Comando (CMD)** não conseguem interpretar a sintaxe Bash diretamente. Se tentar rodar `./migrate.sh` neles, ocorrerá erro.
+    - **Contorno no PowerShell:** Você pode usar o terminal do PowerShell caso tenha o Git instalado, bastando invocar o interpretador de forma explícita: `bash migrate.sh usuario/repo`.
+
 | Ambiente | Detalhes | Status |
 |----------|----------|--------|
 | **Linux** | Testado em Fedora, Ubuntu e Debian. Requer `bash >= 4.0`. | ✅ Testado |
