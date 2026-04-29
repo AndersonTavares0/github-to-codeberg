@@ -216,3 +216,16 @@ Orchestrates dependency checks by calling `check_dependency()` for `git` and `cu
 - **Tokens are used inline in clone/push URLs** — this is standard Git HTTPS authentication. The URLs are not logged to the terminal.
 - **`set -euo pipefail`** — prevents partial execution on failure.
 - **`EXIT` trap** — ensures cleanup of the temporary directory containing the authenticated bare clone.
+
+---
+
+## Environments and Compatibility
+
+The script is designed to be highly portable across Unix-like systems and Windows environments that emulate or provide Bash support.
+
+| Environment | Details | Status |
+|-------------|---------|--------|
+| **Linux** | Tested on Fedora, Ubuntu, and Debian. Requires `bash >= 4.0`. | ✅ Tested |
+| **Windows (Git Bash)** | Part of *Git for Windows*. Recommended environment for Windows. | ✅ Tested |
+| **Windows (WSL)** | Windows Subsystem for Linux (v1 or v2). Native execution. | ✅ Tested |
+| **macOS** | Requires updated `bash` via Homebrew (default is 3.x). | ✅ Compatible |

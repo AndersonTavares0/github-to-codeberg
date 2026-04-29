@@ -3,7 +3,7 @@
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Shell](https://img.shields.io/badge/shell-bash-green.svg)
 ![Version](https://img.shields.io/badge/version-1.0.0-orange.svg)
-![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20WSL%20%7C%20Git%20Bash-lightgrey.svg)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20WSL%20%7C%20Git%20Bash-lightgrey.svg)
 
 Ferramenta CLI para automatizar a migração completa de repositórios do **GitHub** para o **Codeberg**, preservando histórico, branches e tags via `git clone --mirror`.
 
@@ -86,6 +86,14 @@ CODEBERG_TOKEN="seu_token_do_codeberg"
 ./migrate.sh --dry-run octocat/hello-world
 ```
 
+### 🪟 Uso no Windows
+
+O script é totalmente compatível com Windows e foi testado nos seguintes ambientes:
+
+1.  **Git Bash:** (Recomendado) Abra o Git Bash, navegue até a pasta e execute `./migrate.sh`.
+2.  **WSL (Windows Subsystem for Linux):** Funciona nativamente em distribuições como Ubuntu, Debian ou Fedora dentro do WSL.
+3.  **PowerShell:** Não é compatível nativamente. Utilize o Git Bash ou WSL.
+
 | Flag             | Descrição                           |
 |------------------|-------------------------------------|
 | `-h, --help`     | Exibe a mensagem de ajuda           |
@@ -122,11 +130,11 @@ github-to-codeberg/
 
 | Plataforma            | Status         |
 |-----------------------|----------------|
-| Linux (Fedora)        | ✅ Testado     |
-| Linux (Ubuntu/Debian) | ✅ Compatível  |
-| Windows (WSL)         | ✅ Compatível  |
-| Windows (Git Bash)    | ✅ Compatível  |
+| Linux (Fedora/Ubuntu) | ✅ Testado     |
+| Windows (WSL)         | ✅ Testado     |
+| Windows (Git Bash)    | ✅ Testado     |
 | macOS                 | ✅ Compatível  |
+
 
 ---
 
