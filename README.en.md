@@ -2,10 +2,12 @@
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Shell](https://img.shields.io/badge/shell-bash-green.svg)
-![Version](https://img.shields.io/badge/version-1.0.0-orange.svg)
+![Version](https://img.shields.io/badge/version-2.0.0-orange.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20WSL%20%7C%20Git%20Bash-lightgrey.svg)
+![Batch Support](https://img.shields.io/badge/batch-supported-brightgreen.svg)
+![Privacy Sync](https://img.shields.io/badge/privacy-auto--sync-blueviolet.svg)
 
-CLI tool to automate full repository migration from **GitHub** to **Codeberg**, preserving all history, branches, and tags via `git clone --mirror`.
+CLI tool to automate full repository migration from **GitHub** to **Codeberg**, preserving all history, branches, and tags via `git clone --mirror`. Supports batch migration and automatic privacy synchronization.
 
 ---
 
@@ -16,10 +18,12 @@ CLI tool to automate full repository migration from **GitHub** to **Codeberg**, 
 - [Installation](#-installation)
 - [Configuration](#-configuration)
 - [Usage](#-usage)
+- [Batch Mode](#-batch-mode)
 - [Project Structure](#-project-structure)
 - [Technical Documentation](#-technical-documentation)
 - [Compatibility](#-compatibility)
 - [Troubleshooting](#️-troubleshooting)
+- [Credits](#-credits)
 - [License](#-license)
 
 ---
@@ -28,9 +32,13 @@ CLI tool to automate full repository migration from **GitHub** to **Codeberg**, 
 
 - **Full mirror** — Preserves branches, tags, and refs.
 - **Auto-create** — Creates the Codeberg repository via API if it doesn't exist.
+- **Privacy synchronization** — Automatically detects if a GitHub repository is private and replicates the setting on Codeberg.
+- **Batch mode** — Migrate multiple repositories at once via arguments or a list file.
+- **Resilience** — Failures on a single repository do not interrupt the queue; the script continues to the next.
+- **Progress feedback** — Colored logs indicating current status (e.g., "Processing 3 of 10...").
 - **Dry-run mode** — Simulates migration without making changes.
 - **Secure credentials** — Tokens loaded from `.env` or environment variables.
-- **Auto-cleanup** — Temporary directories removed automatically on exit.
+- **Auto-cleanup** — Temporary directories removed after each repository.
 - **Colored logs** — Clear status indicators: `[OK]`, `[WARN]`, `[ERROR]`.
 
 ---
@@ -40,7 +48,7 @@ CLI tool to automate full repository migration from **GitHub** to **Codeberg**, 
 | Tool   | Min. Version | Purpose |
 |--------|-------------|---------|
 | `git`  | 2.x         | Clone and push repositories |
-| `curl` | 7.x         | Codeberg API communication |
+| `curl` | 7.x         | GitHub and Codeberg API communication |
 | `bash` | 4.x         | Script execution |
 
 **Required tokens:**
@@ -78,13 +86,20 @@ CODEBERG_TOKEN="your_codeberg_token_here"
 
 ## 🚀 Usage
 
+### Single Repository Migration
+
 ```bash
-./migrate.sh <github_user/repo> [codeberg_user/repo]
+./migrate.sh <github_user/repo>
 
 # Examples
 ./migrate.sh octocat/hello-world
-./migrate.sh octocat/hello-world myuser/hello-world
 ./migrate.sh --dry-run octocat/hello-world
+```
+
+### Multiple Repositories (via arguments)
+
+```bash
+./migrate.sh octocat/hello-world octocat/Spoon-Knife octocat/git-consortium
 ```
 
 ### 🪟 Windows Usage
@@ -104,11 +119,49 @@ To run the script on Windows, you must use a Bash-compatible environment:
     * **Tip:** Clone the project inside the native WSL filesystem (e.g., `~/`) instead of `/mnt/c/` to avoid permission issues.
 3.  **PowerShell / CMD:** Bash syntax does not run natively here. However, if Git is in your PATH, you can use the PowerShell terminal by invoking the interpreter explicitly: `bash migrate.sh <user/repo>`.
 
-| Flag             | Description                          |
-|------------------|--------------------------------------|
-| `-h, --help`     | Show help message                    |
-| `-v, --version`  | Show version                         |
-| `--dry-run`      | Simulate without pushing             |
+| Flag             | Description                                  |
+|------------------|----------------------------------------------|
+| `-h, --help`     | Show help message                            |
+| `-v, --version`  | Show version                                 |
+| `--dry-run`      | Simulate without pushing                     |
+| `--file <path>`  | Read repositories from a text file           |
+
+---
+
+## 📦 Batch Mode
+
+Batch mode allows you to migrate dozens or hundreds of repositories at once by reading from a text file.
+
+### File Format (`repos.txt`)
+
+```text
+# Repositories to migrate
+# Format: user/repo (one per line)
+
+octocat/hello-world
+octocat/Spoon-Knife
+octocat/git-consortium
+
+# Custom destination is also supported (space-separated):
+octocat/linguist myuser/linguist-fork
+```
+
+### Execution
+
+```bash
+# Batch migration
+./migrate.sh --file repos.txt
+
+# Batch dry-run
+./migrate.sh --dry-run --file repos.txt
+```
+
+### Behavior
+
+- Each repository is processed individually.
+- If a repository **fails**, the error is logged and the script moves on to the next one (does not stop the queue).
+- The privacy setting of each repository is queried **automatically** from the GitHub API before creating on Codeberg.
+- At the end, a **summary** is displayed showing the count of successes and failures.
 
 ---
 
@@ -116,7 +169,7 @@ To run the script on Windows, you must use a Bash-compatible environment:
 
 ```
 github-to-codeberg/
-├── migrate.sh          # Main migration script
+├── migrate.sh          # Main migration script (v2.0.0)
 ├── .env.example        # Credentials template
 ├── .gitignore          # Git exclusion rules
 ├── README.md           # Documentation (PT-BR)
@@ -156,7 +209,15 @@ github-to-codeberg/
 | `HTTP 401 Unauthorized` | Invalid or missing tokens. | Check the `.env` file and verify tokens haven't expired. |
 | Repository not found | Typo in the repo name. | Check the `<user>/<repo>` format. |
 | Script won't run in PowerShell | PowerShell doesn't understand `.sh`. | Call the interpreter explicitly: `bash migrate.sh user/repo`. |
+| Single repo failure doesn't stop batch | Expected behavior. | The script continues to the next; check the final summary for details. |
 
+---
+
+## 🤝 Credits
+
+This project was developed with the assistance of **Artificial Intelligence tools** for code optimization, best practice review, and technical documentation structuring.
+
+All architecture decisions, features, and validations were planned and supervised by the project author.
 
 ---
 
