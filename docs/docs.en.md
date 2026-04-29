@@ -223,6 +223,30 @@ Orchestrates dependency checks by calling `check_dependency()` for `git` and `cu
 
 The script is designed to be highly portable across Unix-like systems and Windows environments that emulate or provide Bash support.
 
+### Windows Execution
+
+To run the script natively on Windows without errors, you must use a compatible environment and pay close attention to the file format.
+
+⚠️ **Critical Warnings:**
+1. **Line Endings (CRLF vs LF):** This is the most common error on Windows. Bash scripts must use the **LF** (`\n`) character exclusively. If Git is configured with `core.autocrlf = true`, it will convert the file to **CRLF** (`\r\n`), causing syntax errors (e.g., `\r: command not found`). Fix this by using the `dos2unix migrate.sh` tool (available in Git Bash) or by setting your code editor to save the file with `LF` line endings.
+2. **Execution Permissions:** Ensure the file is executable by running `chmod +x migrate.sh` before the first execution, or simply run it with `bash migrate.sh`.
+
+The script has been validated in the following scenarios:
+
+1.  **Git Bash (Recommended):**
+    - Install [Git for Windows](https://gitforwindows.org/).
+    - Right-click in the project folder and select "Git Bash Here".
+    - Check permissions and run: `./migrate.sh user/repo`.
+
+2.  **WSL (Windows Subsystem for Linux):**
+    - Ensure you have a distribution (e.g., Ubuntu) installed.
+    - The script works completely natively.
+    - **Performance Tip:** Clone the project inside the native WSL filesystem (e.g., `~/projects/`) and **not** on the mounted Windows drive (`/mnt/c/`). This prevents slow execution and permission issues.
+
+3.  **Environments not natively supported:**
+    - **PowerShell** and **Command Prompt (CMD)** cannot interpret Bash syntax directly. Running `./migrate.sh` inside them will fail.
+    - **PowerShell Workaround:** You can still use the PowerShell terminal if you have Git installed, simply by invoking the Bash interpreter explicitly: `bash migrate.sh user/repo`.
+
 | Environment | Details | Status |
 |-------------|---------|--------|
 | **Linux** | Tested on Fedora, Ubuntu, and Debian. Requires `bash >= 4.0`. | ✅ Tested |

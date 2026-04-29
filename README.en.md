@@ -19,6 +19,7 @@ CLI tool to automate full repository migration from **GitHub** to **Codeberg**, 
 - [Project Structure](#-project-structure)
 - [Technical Documentation](#-technical-documentation)
 - [Compatibility](#-compatibility)
+- [Troubleshooting](#️-troubleshooting)
 - [License](#-license)
 
 ---
@@ -88,11 +89,20 @@ CODEBERG_TOKEN="your_codeberg_token_here"
 
 ### 🪟 Windows Usage
 
-The script has been tested and is fully compatible with Windows through the following environments:
+⚠️ **Watch Out for Common Errors:**
+- **Line Endings (CRLF vs LF):** Bash scripts strictly require **LF** line endings. If Git on Windows converted the script to **CRLF** (`core.autocrlf = true`), you will face syntax errors like `\r: command not found`. To fix this, open the `migrate.sh` file in your code editor (like VS Code) and change the line sequence from CRLF to LF, or run the command `dos2unix migrate.sh` in Git Bash.
+- **Execution Permissions:** Ensure the script has execute permissions before running: `chmod +x migrate.sh`. Alternatively, you can run it directly with `bash migrate.sh`.
 
-1.  **Git Bash:** (Recommended) Open Git Bash, navigate to the folder, and run `./migrate.sh`.
-2.  **WSL (Windows Subsystem for Linux):** Works natively on distributions like Ubuntu, Debian, or Fedora within WSL.
-3.  **PowerShell:** Not natively compatible. Use Git Bash or WSL.
+To run the script on Windows, you must use a Bash-compatible environment:
+
+1.  **Git Bash (Recommended):**
+    * Install Git for Windows.
+    * Right-click in the project folder -> "Git Bash Here".
+    * Run: `./migrate.sh <user/repo>`
+2.  **WSL (Windows Subsystem for Linux):**
+    * Works natively on distributions like Ubuntu. 
+    * **Tip:** Clone the project inside the native WSL filesystem (e.g., `~/`) instead of `/mnt/c/` to avoid permission issues.
+3.  **PowerShell / CMD:** Bash syntax does not run natively here. However, if Git is in your PATH, you can use the PowerShell terminal by invoking the interpreter explicitly: `bash migrate.sh <user/repo>`.
 
 | Flag             | Description                          |
 |------------------|--------------------------------------|
@@ -134,6 +144,18 @@ github-to-codeberg/
 | Windows (WSL)         | ✅ Tested     |
 | Windows (Git Bash)    | ✅ Tested     |
 | macOS                 | ✅ Compatible |
+
+---
+
+## 🛠️ Troubleshooting
+
+| Common Error | Possible Cause | How to Fix |
+|--------------|----------------|------------|
+| `\r: command not found` | CRLF line endings (Windows). | Run `dos2unix migrate.sh` or change to `LF` in VS Code. |
+| `Permission denied` | Missing execution permissions. | Run `chmod +x migrate.sh` or execute via `bash migrate.sh`. |
+| `HTTP 401 Unauthorized` | Invalid or missing tokens. | Check the `.env` file and verify tokens haven't expired. |
+| Repository not found | Typo in the repo name. | Check the `<user>/<repo>` format. |
+| Script won't run in PowerShell | PowerShell doesn't understand `.sh`. | Call the interpreter explicitly: `bash migrate.sh user/repo`. |
 
 
 ---
