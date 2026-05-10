@@ -39,8 +39,6 @@ readonly RESET='\033[0m'
 TOTAL_COUNT=0
 SUCCESS_COUNT=0
 FAIL_COUNT=0
-SKIP_COUNT=0
-
 # Per-repo working directory (managed per iteration)
 WORK_DIR=""
 
@@ -208,29 +206,41 @@ check_github_privacy() {
     log_step "Checking repository privacy"
     log_info "Querying GitHub API for: ${github_repo}"
 
-    local api_response
-    api_response=$(curl -s \
+    local response_and_code
+    response_and_code=$(curl -s -w "\n%{http_code}" \
         -H "Authorization: token ${GITHUB_TOKEN}" \
         -H "Accept: application/vnd.github.v3+json" \
         "https://api.github.com/repos/${github_repo}")
 
-    local http_private
-    http_private=$(echo "$api_response" | grep -o '"private" *: *[a-z]*' | head -1 | grep -o 'true\|false')
+    local http_code
+    http_code=$(echo "$response_and_code" | tail -1)
+    local api_response
+    api_response=$(echo "$response_and_code" | sed '$d')
 
-    if [[ -z "$http_private" ]]; then
-        log_warn "Could not determine privacy status. Defaulting to public."
-        echo "false"
-        return 0
+    if [[ "$http_code" != "200" ]]; then
+        if [[ "$http_code" == "401" ]]; then
+            log_error "GitHub API returned 401. Check GITHUB_TOKEN has 'repo' scope."
+        elif [[ "$http_code" == "403" ]]; then
+            log_error "GitHub API returned 403. Rate limit may be exceeded."
+        elif [[ "$http_code" == "404" ]]; then
+            log_error "Repository '${github_repo}' not found on GitHub."
+        else
+            log_error "GitHub API returned HTTP ${http_code} for ${github_repo}."
+        fi
+        return 1
     fi
 
-    if [[ "$http_private" == "true" ]]; then
+    if echo "$api_response" | grep -q '"private"[[:space:]]*:[[:space:]]*true'; then
         log_info "Repository is ${YELLOW}PRIVATE${RESET} on GitHub."
         log_info "Codeberg repository will be created as private."
-    else
+        echo "true"
+    elif echo "$api_response" | grep -q '"private"[[:space:]]*:[[:space:]]*false'; then
         log_info "Repository is ${GREEN}PUBLIC${RESET} on GitHub."
+        echo "false"
+    else
+        log_error "Failed to parse privacy status from GitHub API response."
+        return 1
     fi
-
-    echo "$http_private"
 }
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -239,7 +249,10 @@ check_github_privacy() {
 
 # Create a per-repo temporary working directory
 create_temp_dir() {
-    WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/${TMP_DIR_PREFIX}XXXXXX")"
+    WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/${TMP_DIR_PREFIX}XXXXXX")" || {
+        log_error "Failed to create temporary directory."
+        return 1
+    }
     log_info "Temporary directory: ${WORK_DIR}"
 }
 
@@ -260,9 +273,12 @@ clone_mirror() {
     log_step "Cloning mirror from GitHub"
     log_info "Repository: github.com/${github_repo}"
 
-    if ! git clone --mirror "$clone_url" "${WORK_DIR}/repo.git" 2>&1; then
+    local clone_output
+    if ! clone_output=$(git clone --mirror "$clone_url" "${WORK_DIR}/repo.git" 2>&1); then
+        clone_output="${clone_output//${GITHUB_TOKEN}/[REDACTED]}"
         log_error "Failed to clone repository from GitHub."
         log_error "Check that the repository exists and your GITHUB_TOKEN has read access."
+        log_error "${clone_output}"
         return 1
     fi
 
@@ -319,17 +335,24 @@ push_mirror() {
     log_step "Pushing mirror to Codeberg"
     log_info "Destination: codeberg.org/${codeberg_repo}"
 
-    cd "${WORK_DIR}/repo.git"
+    pushd "${WORK_DIR}/repo.git" > /dev/null 2>&1 || {
+        log_error "Failed to enter repository directory."
+        return 1
+    }
 
-    # Replace origin with Codeberg remote
     git remote set-url origin "$push_url"
 
-    if ! git push --mirror 2>&1; then
+    local push_output
+    if ! push_output=$(git push --mirror 2>&1); then
+        push_output="${push_output//${CODEBERG_TOKEN}/[REDACTED]}"
+        popd > /dev/null 2>&1
         log_error "Failed to push repository to Codeberg."
         log_error "Check that your CODEBERG_TOKEN has write access."
+        log_error "${push_output}"
         return 1
     fi
 
+    popd > /dev/null 2>&1
     log_success "Mirror push completed."
 }
 
@@ -354,7 +377,7 @@ migrate_single_repo() {
 
     # Check privacy on GitHub
     local is_private
-    is_private=$(check_github_privacy "$github_repo")
+    is_private=$(check_github_privacy "$github_repo") || return 1
 
     if [[ "$dry_run" == true ]]; then
         log_success "Dry-run: ${github_repo} → ${codeberg_repo} (private=${is_private}) — skipped."
@@ -362,7 +385,10 @@ migrate_single_repo() {
     fi
 
     # Create per-repo temp dir
-    create_temp_dir
+    create_temp_dir || {
+        cleanup_repo
+        return 1
+    }
 
     # Clone
     if ! clone_mirror "$github_repo"; then

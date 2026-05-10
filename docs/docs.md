@@ -162,10 +162,11 @@ Queries the GitHub API to determine whether the source repository is public or p
 
 **Logic:**
 1. Performs a `GET` on the GitHub REST API: `https://api.github.com/repos/<user>/<repo>`.
-2. Extracts the `"private"` field value from the JSON response using `grep`.
-3. If `"private": true` → returns `"true"` via stdout.
-4. If `"private": false` → returns `"false"` via stdout.
-5. If unable to determine → displays a warning and returns `"false"` (default: public).
+2. Validates the HTTP status code — must be `200`. Non-200 responses (401, 403, 404) produce specific error messages and return 1.
+3. Extracts the `"private"` field value from the JSON response using `grep`.
+4. If `"private": true` → returns `"true"` via stdout.
+5. If `"private": false` → returns `"false"` via stdout.
+6. If unable to determine → returns 1 (abort). Never silently defaults to public.
 
 **Required token:** `GITHUB_TOKEN` with `repo` scope (to read private repositories).
 
@@ -179,6 +180,7 @@ Queries the GitHub API to determine whether the source repository is public or p
 - Creates a temporary directory with `mktemp -d` using the `gh2cb_migrate_` prefix.
 - In batch mode, each repository gets its own temporary directory.
 - The directory is stored in the global `WORK_DIR` variable.
+- Returns 1 if `mktemp` fails (disk full, permission denied).
 
 ### `cleanup_repo()` *(new)*
 - Cleans up **only** the current repo's temporary directory (`WORK_DIR`).
@@ -203,8 +205,10 @@ Queries the GitHub API to determine whether the source repository is public or p
 
 ### `push_mirror(codeberg_repo)`
 - **URL:** `https://${CODEBERG_TOKEN}@codeberg.org/${codeberg_repo}.git`
+- Uses `pushd`/`popd` to enter repo directory (avoids bare `cd` affecting caller).
 - Changes the `origin` remote with `git remote set-url origin`.
 - Runs `git push --mirror` to push all refs.
+- Token is redacted from error output on failure.
 - **Return:** `return 1` on failure.
 
 ### `migrate_single_repo(github_repo, codeberg_repo, dry_run)` *(new)*
@@ -213,9 +217,9 @@ Orchestrates the full migration of a single repository. Called once per loop ite
 
 **Flow:**
 1. Validates path format (GitHub and Codeberg).
-2. Queries privacy via `check_github_privacy()`.
+2. Queries privacy via `check_github_privacy()` → on failure, returns `1`.
 3. If `dry_run` is active → displays message and returns `0`.
-4. Creates temporary directory via `create_temp_dir()`.
+4. Creates temporary directory via `create_temp_dir()` → on failure, returns `1`.
 5. Runs `clone_mirror()` → on failure, calls `cleanup_repo()` and returns `1`.
 6. Runs `ensure_codeberg_repo()` with privacy flag → on failure, calls `cleanup_repo()` and returns `1`.
 7. Runs `push_mirror()` → on failure, calls `cleanup_repo()` and returns `1`.
@@ -315,7 +319,7 @@ Each iteration calls `cleanup_repo()` regardless of the result. This ensures the
 | Clone failure | Log error + cleanup + skip to next |
 | Failed to create Codeberg repo | Log error + cleanup + skip to next |
 | Push failure | Log error + cleanup + skip to next |
-| Failed to detect privacy | Warning + assume public (safe fallback) |
+| Failed to detect privacy | Error + skip to next (crash > corrupt) |
 
 ---
 
