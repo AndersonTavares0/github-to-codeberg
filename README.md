@@ -7,224 +7,228 @@
 ![Batch Support](https://img.shields.io/badge/batch-supported-brightgreen.svg)
 ![Privacy Sync](https://img.shields.io/badge/privacy-auto--sync-blueviolet.svg)
 
-Ferramenta CLI para automatizar a migração completa de repositórios do **GitHub** para o **Codeberg**, preservando histórico, branches e tags via `git clone --mirror`. Suporta migração em lote e sincronização automática de privacidade.
+CLI tool to automate full repository migration from **GitHub** to **Codeberg**, preserving all history, branches, and tags via `git clone --mirror`. Supports batch migration and automatic privacy synchronization.
 
 ---
 
-## 📑 Índice
+## Table of Contents
 
-- [Funcionalidades](#-funcionalidades)
-- [Pré-requisitos](#-pré-requisitos)
-- [Instalação](#-instalação)
-- [Configuração](#-configuração)
-- [Uso](#-uso)
-- [Modo Batch](#-modo-batch)
-- [Estrutura do Projeto](#-estrutura-do-projeto)
-- [Documentação Técnica](#-documentação-técnica)
-- [Compatibilidade](#-compatibilidade)
-- [Solução de Problemas](#️-solução-de-problemas-troubleshooting)
-- [Créditos](#-créditos)
-- [Licença](#-licença)
-
----
-
-## ✨ Funcionalidades
-
-- **Mirror completo** — Preserva branches, tags e refs.
-- **Criação automática** — Cria o repositório no Codeberg via API.
-- **Sincronização de privacidade** — Detecta se o repositório é privado no GitHub e replica a configuração no Codeberg automaticamente.
-- **Modo batch** — Migra múltiplos repositórios de uma vez, via argumentos ou arquivo de lista.
-- **Resiliência** — Falhas em um repositório não interrompem a fila; o script prossegue para o próximo.
-- **Feedback de progresso** — Logs coloridos indicando o status atual (ex: "Processando 3 de 10...").
-- **Modo dry-run** — Simula a migração sem realizar alterações.
-- **Credenciais seguras** — Tokens via `.env` ou variáveis de ambiente.
-- **Limpeza automática** — Diretórios temporários removidos ao final de cada repositório.
-- **Logs coloridos** — Indicadores visuais `[OK]`, `[WARN]`, `[ERROR]`.
+- [Features](#features)
+- [Prerequisites](#prerequisites)
+- [Installation](#installation)
+- [Configuration](#configuration)
+- [Usage](#usage)
+- [Batch Mode](#batch-mode)
+- [Project Structure](#project-structure)
+- [Technical Documentation](#technical-documentation)
+- [Compatibility](#compatibility)
+- [Troubleshooting](#troubleshooting)
+- [Credits](#credits)
+- [License](#license)
 
 ---
 
-## 📋 Pré-requisitos
+## Features
 
-| Ferramenta | Versão Mínima | Finalidade |
-|------------|---------------|------------|
-| `git`      | 2.x           | Clone e push dos repositórios |
-| `curl`     | 7.x           | Comunicação com as APIs do GitHub e Codeberg |
-| `bash`     | 4.x           | Execução do script |
-
-**Tokens necessários:**
-
-- **GitHub PAT** — escopo `repo` → [gerar aqui](https://github.com/settings/tokens)
-- **Codeberg PAT** → [gerar aqui](https://codeberg.org/user/settings/applications)
+- **Full mirror** — Preserves branches, tags, and refs.
+- **Auto-create** — Creates the Codeberg repository via API if it doesn't exist.
+- **Privacy synchronization** — Automatically detects if a GitHub repository is private and replicates the setting on Codeberg.
+- **Batch mode** — Migrate multiple repositories at once via arguments or a list file.
+- **Resilience** — Failures on a single repository do not interrupt the queue; the script continues to the next.
+- **Progress feedback** — Colored logs indicating current status (e.g., "Processing 3 of 10...").
+- **Dry-run mode** — Simulates migration without making changes.
+- **Secure credentials** — Tokens loaded from `.env` or environment variables.
+- **Auto-cleanup** — Temporary directories removed after each repository.
+- **Colored logs** — Clear status indicators: `[OK]`, `[WARN]`, `[ERROR]`.
 
 ---
 
-## 📦 Instalação
+## Prerequisites
+
+| Tool   | Min. Version | Purpose |
+|--------|-------------|---------|
+| `git`  | 2.x         | Clone and push repositories |
+| `curl` | 7.x         | GitHub and Codeberg API communication |
+| `bash` | 4.x         | Script execution |
+
+**Required tokens:**
+
+- **GitHub PAT** — `repo` scope → [generate here](https://github.com/settings/tokens)
+- **Codeberg PAT** → [generate here](https://codeberg.org/user/settings/applications)
+
+---
+
+## Installation
 
 ```bash
-git clone https://github.com/seu-usuario/github-to-codeberg.git
+git clone https://github.com/your-username/github-to-codeberg.git
 cd github-to-codeberg
-chmod +x migrate.sh
+./init.sh
 ```
 
 ---
 
-## ⚙️ Configuração
+## Configuration
 
 ```bash
 cp .env.example .env
 nano .env
 ```
 
-```env
-GITHUB_TOKEN="ghp_seu_token_do_github"
-CODEBERG_TOKEN="seu_token_do_codeberg"
+Or run `./init.sh` to copy the template automatically:
+
+```bash
+./init.sh
 ```
 
-> **⚠️** O `.env` está no `.gitignore` e **nunca** deve ser commitado.
+```env
+GITHUB_TOKEN="ghp_your_github_token_here"
+CODEBERG_TOKEN="your_codeberg_token_here"
+```
+
+> **⚠️** The `.env` file is in `.gitignore` and must **never** be committed.
 
 ---
 
-## 🚀 Uso
+## Usage
 
-### Migração Simples (um repositório)
+### Single Repository Migration
 
 ```bash
-./migrate.sh <usuario_github/repo>
+./migrate.sh <github_user/repo>
 
-# Exemplos
+# Examples
 ./migrate.sh octocat/hello-world
 ./migrate.sh --dry-run octocat/hello-world
 ```
 
-### Múltiplos Repositórios (via argumentos)
+### Multiple Repositories (via arguments)
 
 ```bash
 ./migrate.sh octocat/hello-world octocat/Spoon-Knife octocat/git-consortium
 ```
 
-### 🪟 Uso no Windows
+### Windows Usage
 
-⚠️ **Atenção aos Erros Comuns:**
-- **Quebras de Linha (CRLF vs LF):** Scripts Bash exigem obrigatoriamente quebras de linha no padrão **LF**. Se o Git no Windows estiver configurado para converter para **CRLF** (`core.autocrlf = true`), você receberá erros como `\r: command not found` ou falhas de sintaxe. Para corrigir, abra o arquivo `migrate.sh` em um editor de código (como VS Code) e altere a quebra de linha de CRLF para LF, ou use o comando `dos2unix migrate.sh` no Git Bash.
-- **Permissão de Execução:** Certifique-se de dar permissão ao arquivo antes de rodar: `chmod +x migrate.sh`. Em alternativa, chame diretamente com `bash migrate.sh`.
+⚠️ **Watch Out for Common Errors:**
+- **Line Endings (CRLF vs LF):** Bash scripts strictly require **LF** line endings. If Git on Windows converted the script to **CRLF** (`core.autocrlf = true`), you will face syntax errors like `\r: command not found`. To fix this, open the `migrate.sh` file in your code editor (like VS Code) and change the line sequence from CRLF to LF, or run the command `dos2unix migrate.sh` in Git Bash.
+- **Execution Permissions:** Ensure the script has execute permissions before running: `chmod +x migrate.sh`. Alternatively, you can run it directly with `bash migrate.sh`.
 
-Para rodar o script no Windows, você precisa de um ambiente que entenda Bash:
+To run the script on Windows, you must use a Bash-compatible environment:
 
-1.  **Git Bash (Recomendado):**
-    * Instale o Git for Windows.
-    * Clique com o botão direito na pasta do projeto -> "Git Bash Here".
-    * Execute: `./migrate.sh <usuario/repo>`
+1.  **Git Bash (Recommended):**
+    * Install Git for Windows.
+    * Right-click in the project folder -> "Git Bash Here".
+    * Run: `./migrate.sh <user/repo>`
 2.  **WSL (Windows Subsystem for Linux):**
-    * Funciona nativamente em distribuições como Ubuntu. 
-    * **Dica:** Clone o projeto dentro do sistema de arquivos do WSL (ex: `~/`) e não no `/mnt/c/` para evitar problemas de permissão.
-3.  **PowerShell / CMD:** Não rodam a sintaxe Bash nativamente. No entanto, se o Git estiver no seu PATH, você pode usar o terminal do PowerShell executando o interpretador explicitamente: `bash migrate.sh <usuario/repo>`.
+    * Works natively on distributions like Ubuntu.
+    * **Tip:** Clone the project inside the native WSL filesystem (e.g., `~/`) instead of `/mnt/c/` to avoid permission issues.
+3.  **PowerShell / CMD:** Bash syntax does not run natively here. However, if Git is in your PATH, you can use the PowerShell terminal by invoking the interpreter explicitly: `bash migrate.sh <user/repo>`.
 
-| Flag             | Descrição                                    |
+| Flag             | Description                                  |
 |------------------|----------------------------------------------|
-| `-h, --help`     | Exibe a mensagem de ajuda                    |
-| `-v, --version`  | Exibe a versão do script                     |
-| `--dry-run`      | Simula sem realizar push                     |
-| `--file <path>`  | Lê repositórios de um arquivo de texto       |
+| `-h, --help`     | Show help message                            |
+| `-v, --version`  | Show version                                 |
+| `--dry-run`      | Simulate without pushing                     |
+| `--file <path>`  | Read repositories from a text file           |
 
 ---
 
-## 📦 Modo Batch
+## Batch Mode
 
-O modo batch permite migrar dezenas ou centenas de repositórios de uma vez, lendo de um arquivo de texto.
+Batch mode allows you to migrate dozens or hundreds of repositories at once by reading from a text file.
 
-### Formato do Arquivo (`repos.txt`)
+### File Format (`repos.txt`)
 
 ```text
-# Repositórios para migrar
-# Formato: usuario/repo (um por linha)
+# Repositories to migrate
+# Format: user/repo (one per line)
 
 octocat/hello-world
 octocat/Spoon-Knife
 octocat/git-consortium
 
-# Também aceita destino personalizado (separado por espaço):
-octocat/linguist meu-usuario/linguist-fork
+# Custom destination is also supported (space-separated):
+octocat/linguist myuser/linguist-fork
 ```
 
-### Execução
+### Execution
 
 ```bash
-# Migração em lote
+# Batch migration
 ./migrate.sh --file repos.txt
 
-# Simulação em lote (dry-run)
+# Batch dry-run
 ./migrate.sh --dry-run --file repos.txt
 ```
 
-### Comportamento
+### Behavior
 
-- Cada repositório é processado individualmente.
-- Se um repositório **falhar**, o erro é registrado e o script passa para o próximo (não interrompe a fila).
-- A privacidade de cada repositório é consultada **automaticamente** na API do GitHub antes de criar no Codeberg.
-- Ao final, é exibido um **sumário** com a contagem de sucessos e falhas.
+- Each repository is processed individually.
+- If a repository **fails**, the error is logged and the script moves on to the next one (does not stop the queue).
+- The privacy setting of each repository is queried **automatically** from the GitHub API before creating on Codeberg.
+- At the end, a **summary** is displayed showing the count of successes and failures.
 
 ---
 
-## 📂 Estrutura do Projeto
+## Project Structure
 
 ```
 github-to-codeberg/
-├── migrate.sh          # Script principal (v2.0.0)
-├── .env.example        # Modelo de credenciais
-├── .gitignore          # Regras de exclusão
-├── README.md           # Documentação (PT-BR)
-├── README.en.md        # Documentação (EN)
-├── LICENSE             # Licença MIT
+├── migrate.sh          # Main migration script (v2.0.0)
+├── init.sh             # Project setup script
+├── .env.example        # Credentials template
+├── .gitignore          # Git exclusion rules
+├── README.md           # Project documentation
+├── LICENSE             # MIT License
 └── docs/
-    ├── docs.md         # Docs técnica (PT-BR)
-    └── docs.en.md      # Docs técnica (EN)
+    └── docs.md         # Technical documentation
 ```
 
 ---
 
-## 📖 Documentação Técnica
+## Technical Documentation
 
-- **Português:** [docs/docs.md](docs/docs.md)
-- **English:** [docs/docs.en.md](docs/docs.en.md)
-
----
-
-## 🖥️ Compatibilidade
-
-| Plataforma            | Status         |
-|-----------------------|----------------|
-| Linux (Fedora/Ubuntu) | ✅ Testado     |
-| Windows (WSL)         | ✅ Testado     |
-| Windows (Git Bash)    | ✅ Testado     |
-| macOS                 | ✅ Compatível  |
+- **English:** [docs/docs.md](docs/docs.md)
 
 ---
 
-## 🛠️ Solução de Problemas (Troubleshooting)
+## Compatibility
 
-| Erro Comum | Causa Possível | Como Resolver |
-|------------|----------------|---------------|
-| `\r: command not found` | Finais de linha em CRLF (Windows). | Rode `dos2unix migrate.sh` ou mude para `LF` no VS Code. |
-| `Permission denied` | Falta de permissão de execução. | Rode `chmod +x migrate.sh` ou execute via `bash migrate.sh`. |
-| `HTTP 401 Unauthorized` | Tokens inválidos ou ausentes. | Verifique o arquivo `.env` e confirme se os tokens não expiraram. |
-| Repositório não encontrado | Erro de digitação no nome do repo. | Verifique o formato `<usuario>/<repo>`. |
-| O script não abre no PowerShell | PowerShell não entende `.sh`. | Rode chamando o interpretador: `bash migrate.sh usuario/repo`. |
-| Falha em um repo não para o batch | Comportamento esperado. | O script continua para o próximo; veja o sumário final para detalhes. |
+| Platform              | Status        |
+|-----------------------|---------------|
+| Linux (Fedora/Ubuntu) | ✅ Tested     |
+| Windows (WSL)         | ✅ Tested     |
+| Windows (Git Bash)    | ✅ Tested     |
+| macOS                 | ✅ Compatible |
 
 ---
 
-## 🤝 Créditos
+## Troubleshooting
 
-Este projeto foi desenvolvido com o auxílio de **ferramentas de Inteligência Artificial** para otimização de código, revisão de boas práticas e estruturação da documentação técnica.
-
-As decisões de arquitetura, funcionalidades e validações foram planejadas e supervisionadas pelo autor do projeto.
+| Common Error | Possible Cause | How to Fix |
+|--------------|----------------|------------|
+| `\r: command not found` | CRLF line endings (Windows). | Run `dos2unix migrate.sh` or change to `LF` in VS Code. |
+| `Permission denied` | Missing execution permissions. | Run `chmod +x migrate.sh` or execute via `bash migrate.sh`. |
+| `HTTP 401 Unauthorized` | Invalid or missing tokens. | Check the `.env` file and verify tokens haven't expired. |
+| Repository not found | Typo in the repo name. | Check the `<user>/<repo>` format. |
+| Script won't run in PowerShell | PowerShell doesn't understand `.sh`. | Call the interpreter explicitly: `bash migrate.sh user/repo`. |
+| Single repo failure doesn't stop batch | Expected behavior. | The script continues to the next; check the final summary for details. |
 
 ---
 
-## 📄 Licença
+## Credits
 
-Este projeto está licenciado sob a [Licença MIT](LICENSE).
+This project was developed with the assistance of **Artificial Intelligence tools** for code optimization, best practice review, and technical documentation structuring.
+
+All architecture decisions, features, and validations were planned and supervised by the project author.
 
 ---
 
-<p align="center">Feito com ☕ para a comunidade open source.</p>
+## License
+
+This project is licensed under the [MIT License](LICENSE).
+
+---
+
+<p align="center">Made with ☕ for the open source community.</p>
