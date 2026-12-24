@@ -61,7 +61,7 @@ CLI tool to automate full repository migration from **GitHub** to **Codeberg**, 
 ## Installation
 
 ```bash
-git clone https://github.com/your-username/github-to-codeberg.git
+git clone https://github.com/AndersonTavares0/github-to-codeberg.git
 cd github-to-codeberg
 ./init.sh
 ```
@@ -89,6 +89,14 @@ CODEBERG_TOKEN="your_codeberg_token_here"
 > **⚠️** The `.env` file is in `.gitignore` and must **never** be committed.
 
 ---
+
+## Preview a migration
+
+After configuring your credentials, run the script in dry-run mode to preview the intended migration.
+
+```bash
+bash migrate.sh --dry-run octocat/hello-world
+```
 
 ## Usage
 
