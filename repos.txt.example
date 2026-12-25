@@ -1,0 +1,10 @@
+# Example batch migration file.
+# Copy to repos.txt and edit before running:
+#   bash migrate.sh --dry-run --file repos.txt
+#
+# One repository per line. Blank lines and # comments are ignored.
+# Inline comments prefixed by whitespace are also ignored.
+
+octocat/Hello-World myuser/hello-world
+octocat/Spoon-Knife -> myuser/spoon-knife  # optional arrow syntax
+https://github.com/octocat/linguist https://codeberg.org/myuser/linguist

@@ -25,6 +25,10 @@ class TestMetadataExtract(unittest.TestCase):
                 with self.assertRaises((ValueError, TypeError)):
                     metadata.extract({"login": bad}, "login")
 
+    def test_login_mode_rejects_extra_arg(self):
+        with self.assertRaises(ValueError):
+            metadata.main(["login", "unused"], b'{"login":"owner"}')
+
     def test_source_visibility_and_internal(self):
         self.assertEqual(
             metadata.extract({"full_name": "Owner/Repo", "private": False, "visibility": "public"}, "source", "owner/repo"),
@@ -51,6 +55,18 @@ class TestMetadataExtract(unittest.TestCase):
                         "owner/repo",
                     )
 
+    def test_target_internal_boolean(self):
+        self.assertEqual(
+            metadata.extract({"full_name": "owner/repo", "private": False, "internal": True}, "target", "owner/repo"),
+            "true",
+        )
+        self.assertEqual(
+            metadata.extract({"full_name": "owner/repo", "private": False, "internal": False}, "target", "owner/repo"),
+            "false",
+        )
+        with self.assertRaises(ValueError):
+            metadata.extract({"full_name": "owner/repo", "private": False, "internal": "true"}, "target", "owner/repo")
+
     def test_strict_private_boolean(self):
         for bad in (1, 0, "true", "false", None):
             with self.subTest(bad=bad):
@@ -73,14 +89,16 @@ class TestMetadataExtract(unittest.TestCase):
             ),
             "true\tdevelop",
         )
-        self.assertEqual(
-            metadata.extract(
-                {"full_name": "owner/repo", "private": False, "default_branch": "bad..branch"},
-                "target_info",
-                "owner/repo",
-            ),
-            "false\t",
-        )
+        for bad_branch in ("bad..branch", "foo/.bar", "foo.lock/bar", "café", "a b", ".hidden", "end.lock"):
+            with self.subTest(bad_branch=bad_branch):
+                self.assertEqual(
+                    metadata.extract(
+                        {"full_name": "owner/repo", "private": False, "default_branch": bad_branch},
+                        "target_info",
+                        "owner/repo",
+                    ),
+                    "false\t",
+                )
         self.assertEqual(
             metadata.extract(
                 {"full_name": "owner/repo", "private": False, "default_branch": "release/v1.0"},
@@ -125,10 +143,34 @@ class TestMetadataExtract(unittest.TestCase):
             with self.subTest(bad_name=bad_name):
                 with self.assertRaises(ValueError):
                     metadata.build_create_payload(bad_name, "true")
+        for bad_branch in ("", "foo/.bar", "foo.lock/bar", "a..b", "café"):
+            with self.subTest(bad_branch=bad_branch):
+                with self.assertRaises(ValueError):
+                    metadata.build_branch_payload(bad_branch)
+
+    def test_payload_modes_do_not_block_on_open_stdin(self):
+        proc = subprocess.Popen(
+            [sys.executable, "-I", SCRIPT, "create_payload", "demo", "true"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            stdout_data = proc.stdout.read()
+            self.assertEqual(proc.wait(timeout=5), 0)
+            self.assertEqual(stdout_data, b'{"name":"demo","private":true}')
+        finally:
+            if proc.stdin:
+                proc.stdin.close()
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
 
     def test_basic_auth(self):
-        encoded = metadata.main(["basic_auth"], b"user:secret-token")
-        self.assertEqual(encoded, base64.b64encode(b"user:secret-token").decode("ascii"))
+        raw = b"user:secr3t+/[*]?&="
+        encoded = metadata.main(["basic_auth"], raw)
+        self.assertEqual(encoded, base64.b64encode(raw).decode("ascii"))
 
     def test_cli_output_exact_ascii_and_sanitized_errors(self):
         ok = subprocess.run(

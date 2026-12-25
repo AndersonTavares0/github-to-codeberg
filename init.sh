@@ -2,7 +2,7 @@
 # ============================================================================
 # init.sh - GitHub to Codeberg Migration Tool Setup
 # ============================================================================
-# Initializes the project by copying the env template, setting permissions,
+# Initializes the project by copying the env template, tightening permissions,
 # and verifying dependencies and minimum versions.
 # ============================================================================
 
@@ -21,9 +21,28 @@ version_ge() {
     IFS=. read -r a1 a2 _ <<< "$actual"
     IFS=. read -r m1 m2 _ <<< "$min"
     [[ "${a1:-}" =~ ^[0-9]+$ && "${a2:-0}" =~ ^[0-9]+$ ]] || return 1
-    if (( a1 > m1 )); then return 0; fi
-    if (( a1 == m1 && a2 >= m2 )); then return 0; fi
+    if (( 10#$a1 > 10#$m1 )); then return 0; fi
+    if (( 10#$a1 == 10#$m1 && 10#${a2:-0} >= 10#${m2:-0} )); then return 0; fi
     return 1
+}
+
+tighten_env_perms() {
+    case "$(uname -s 2>/dev/null || true)" in
+        MINGW*|MSYS*|CYGWIN*) return 0 ;;
+    esac
+    [[ ! -L "$ENV_FILE" ]] || return 0
+    local mode=""
+    if mode="$(stat -c '%a' "$ENV_FILE" 2>/dev/null)"; then
+        :
+    elif mode="$(stat -f '%Lp' "$ENV_FILE" 2>/dev/null)"; then
+        :
+    else
+        return 0
+    fi
+    # Only tighten group/other bits; do not widen a stricter mode such as 0400.
+    if [[ "$mode" =~ ^[0-7]{1,4}$ ]] && (( (8#$mode & 077) != 0 )); then
+        chmod 600 "$ENV_FILE" 2>/dev/null || true
+    fi
 }
 
 echo "============================================"
@@ -31,30 +50,34 @@ echo "  GitHub to Codeberg Migration Tool - Setup"
 echo "============================================"
 echo ""
 
-# Step 1: Create .env from example if missing
+# Step 1: Create .env from example if missing (noclobber avoids symlink TOCTOU).
 if [[ -L "$ENV_FILE" ]]; then
     echo "[ERROR] .env is a symlink; refusing to use or overwrite it." >&2
     exit 1
-elif [[ ! -f "$ENV_FILE" ]]; then
+elif [[ ! -e "$ENV_FILE" ]]; then
     if [[ -f "$ENV_EXAMPLE" ]]; then
-        cp "$ENV_EXAMPLE" "$ENV_FILE"
-        chmod 600 "$ENV_FILE" 2>/dev/null || true
+        (set -C; cat -- "$ENV_EXAMPLE" > "$ENV_FILE")
         echo "[OK]  Created .env from .env.example"
-        echo "      Edit .env and add your tokens before running migrate.sh"
+        echo "      Edit .env and add your tokens before running migrate.sh:"
+        echo "        GitHub:   https://github.com/settings/tokens"
+        echo "        Codeberg: https://codeberg.org/user/settings/applications"
     else
         echo "[ERROR] .env.example not found" >&2
         exit 1
     fi
 else
-    chmod 600 "$ENV_FILE" 2>/dev/null || true
+    tighten_env_perms
     echo "[OK]  .env already exists"
     if grep -q 'your_.*_token_here' "$ENV_FILE" 2>/dev/null; then
-        echo "[WARN] .env still contains placeholder token values"
+        echo "[WARN] .env still contains placeholder token values" >&2
     fi
 fi
 
-# Step 2: Set execute permission on migrate.sh
-if [[ -f "$MIGRATE_SCRIPT" ]]; then
+# Step 2: Set execute permission on migrate.sh (do not follow a symlink).
+if [[ -L "$MIGRATE_SCRIPT" ]]; then
+    echo "[ERROR] migrate.sh is a symlink; refusing to modify permissions." >&2
+    exit 1
+elif [[ -f "$MIGRATE_SCRIPT" ]]; then
     chmod +x "$MIGRATE_SCRIPT" 2>/dev/null || true
     echo "[OK]  Execute permission set on migrate.sh"
 else
@@ -68,7 +91,8 @@ echo "Checking dependencies..."
 
 FAILED=false
 if (( BASH_VERSINFO[0] < 4 )); then
-    echo "[ERROR] Bash 4.0 or newer is required (found ${BASH_VERSION})" >&2
+    echo "[ERROR] Bash 4.0 or newer is required (found ${BASH_VERSION})." >&2
+    echo "        On macOS, install a newer Bash with: brew install bash" >&2
     FAILED=true
 else
     echo "[OK]  bash found: ${BASH_VERSION}"
@@ -120,9 +144,8 @@ fi
 PYTHON_FOUND=""
 for candidate in python3 python; do
     if command -v "$candidate" &>/dev/null && \
-        "$candidate" -I -c 'import json, sys; sys.exit(0 if sys.version_info >= (3, 6) else 1)' &>/dev/null; then
+        py_ver="$("$candidate" -I -c 'import json, sys; sys.exit(1) if sys.version_info < (3, 6) else print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null)"; then
         PYTHON_FOUND="$candidate"
-        py_ver="$("$candidate" -I -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null || true)"
         echo "[OK]  ${candidate} found: $(command -v "$candidate") (${py_ver})"
         break
     fi
@@ -139,6 +162,11 @@ if [[ "$FAILED" == true ]]; then
 fi
 
 echo "============================================"
-echo "  Setup complete. Configure your tokens before migrating."
-echo "  Run: bash migrate.sh --dry-run owner/repo"
+echo "  Setup complete."
+echo "  1. Edit .env with your GitHub and Codeberg tokens"
+echo "     GitHub:   https://github.com/settings/tokens"
+echo "     Codeberg: https://codeberg.org/user/settings/applications"
+echo "  2. Verify tokens: bash migrate.sh --check"
+echo "  3. Preview:       bash migrate.sh --dry-run owner/repo"
+echo "     (Quote renames: bash migrate.sh --dry-run \"gh/repo cb/repo\")"
 echo "============================================"

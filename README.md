@@ -5,7 +5,7 @@
 
 Mirror Git branches and tags from GitHub to Codeberg with Bash. Migrate one repository or process a batch file while preserving privacy settings and keeping tokens out of Git URLs and command arguments.
 
-The tool transfers `refs/heads/*` and `refs/tags/*`. It warns when Git LFS attributes are detected, sets the default branch on newly created destinations, and skips GitHub hidden refs (such as `refs/pull/*`). Issues, pull requests, settings, release assets, wikis, and LFS objects require separate migration.
+The tool transfers `refs/heads/*` and `refs/tags/*`. It warns when Git LFS attributes are detected (including in tags), sets the default branch on newly created destinations, and skips GitHub hidden refs (such as `refs/pull/*`). Issues, pull requests, settings, release assets, wikis, and LFS objects require separate migration.
 
 ## Quick start
 
@@ -27,11 +27,12 @@ Keep tokens out of version control and terminal logs. Use a trusted machine and 
 Replace `myuser` with your Codeberg login. Keep source and destination together in one quoted argument:
 
 ```bash
+bash migrate.sh --check
 bash migrate.sh --dry-run "octocat/Hello-World myuser/hello-world"
 bash migrate.sh "octocat/Hello-World myuser/hello-world"
 ```
 
-The dry run validates the queue and checks both APIs without cloning, creating, or pushing. It requires both tokens and cannot prove that a push will succeed.
+You can also pass anchored HTTPS repository URLs (`https://github.com/owner/repo[.git]` for source and `https://codeberg.org/owner/repo[.git]` for target). `--check` verifies both tokens without needing a repository name. `--dry-run` validates the queue and checks both APIs without cloning, creating, or pushing; it requires both tokens and cannot prove that a push will succeed.
 
 ## Choose a destination
 
@@ -52,20 +53,20 @@ bash migrate.sh --allow-existing "octocat/Hello-World myuser/hello-world"
 
 ## Batch migration
 
-Pass multiple arguments or create a file such as `repos.txt` with one source and an optional destination per line:
+Copy [repos.txt.example](repos.txt.example) to `repos.txt` (or pass multiple arguments). Use one source and an optional destination per line; optional `->` arrows and whitespace-prefixed inline `#` comments are supported:
 
 ```text
 # Source and destination
 octocat/Hello-World myuser/hello-world
-octocat/Spoon-Knife myuser/spoon-knife
+octocat/Spoon-Knife -> myuser/spoon-knife  # optional arrow syntax
 ```
 
 ```bash
 bash migrate.sh --dry-run --file repos.txt
-bash migrate.sh --file repos.txt
+bash migrate.sh --skip-existing --file repos.txt
 ```
 
-Syntax and duplicate destinations are checked before any API call. During migration, a failed entry does not stop the queue, and the command exits with status `1` if any entry fails. If creation succeeded before a push failure, inspect the remote first — retrying now targets an existing repository and requires `--allow-existing`.
+Syntax and duplicate destinations (with batch line numbers) are checked before any API call. During migration, a failed entry does not stop the queue, warnings are summarized at the end, failed entries are printed to stderr in pasteable `source target` format, and the command exits with status `1` if any entry fails. Use `--skip-existing` when re-running a partially failed batch without risking updates to already-migrated targets. If creation succeeded before a push failure, inspect the remote first — retrying now targets an existing repository and requires `--allow-existing`.
 
 ## Troubleshooting
 

@@ -48,11 +48,14 @@ def _validate_branch(branch):
         or ".." in branch
         or "@{" in branch
         or "//" in branch
-        or branch.startswith(("/", "."))
-        or branch.endswith(("/", ".", ".lock"))
+        or branch.startswith("/")
+        or branch.endswith("/")
         or branch == "@"
     ):
         return ""
+    for segment in branch.split("/"):
+        if not segment or segment.startswith(".") or segment.endswith(".lock"):
+            return ""
     return branch
 
 
@@ -71,6 +74,12 @@ def _extract_repo(data, field, expected):
         if visibility not in ("private", "public", "internal"):
             raise ValueError("invalid visibility")
         private = private or visibility != "public"
+    else:
+        # Forgejo/Codeberg may expose internal repositories via a boolean field.
+        internal = data.get("internal", False)
+        if type(internal) is not bool:
+            raise ValueError("internal must be a boolean")
+        private = private or internal
     private_str = "true" if private else "false"
     if field in ("source_info", "target_info"):
         branch = _validate_branch(data.get("default_branch", ""))
@@ -125,7 +134,7 @@ def main(argv, stdin_bytes=None):
             raise ValueError("unexpected arguments")
         return base64.b64encode(stdin_bytes).decode("ascii")
     if mode == "login":
-        if len(argv) not in (1, 2):
+        if len(argv) != 1:
             raise ValueError("unexpected arguments")
         return extract(_parse_json(stdin_bytes), "login", "")
     if mode in ("source", "target", "source_info", "target_info"):
