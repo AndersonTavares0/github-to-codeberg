@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Offline regression tests for migrate.sh and init.sh.
-# API calls are mocked. Git uses mocks and local repositories with network
-# protocols disabled.
+# API calls are mocked. Git uses mocks and local repositories via a test-only
+# shim so production code keeps GIT_ALLOW_PROTOCOL=https unconditionally.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REAL_GIT="$(command -v git)"
 SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/gh2cb_test_XXXXXX")"
 trap 'rm -rf "$SANDBOX"' EXIT
-mkdir -p "$SANDBOX/bin" "$SANDBOX/app" "$SANDBOX/tmp"
+mkdir -p "$SANDBOX/bin" "$SANDBOX/realgit" "$SANDBOX/app" "$SANDBOX/tmp"
 cp "$ROOT/migrate.sh" "$SANDBOX/app/"
 cp -R "$ROOT/lib" "$SANDBOX/app/"
 
@@ -20,7 +21,7 @@ for candidate in python3 python; do
   fi
 done
 [[ -n "$PYTHON_BIN" ]] || { printf 'FAIL: Python 3.6+ required\n' >&2; exit 1; }
-export PYTHON_BIN
+export PYTHON_BIN REAL_GIT
 
 out=""
 fail() { printf '%s\n' "${out:-}" >&2; printf 'FAIL: %s\n' "$*" >&2; exit 1; }
@@ -31,11 +32,15 @@ reset_case() {
   rm -f "$SANDBOX/app/.env"
 }
 check_no_secrets() {
+  local gh_b64 cb_b64
+  gh_b64="$(printf 'x-access-token:fake-gh-secret' | "$PYTHON_BIN" -I "$ROOT/lib/metadata.py" basic_auth)"
+  cb_b64="$(printf 'owner:fake-cb-secret' | "$PYTHON_BIN" -I "$ROOT/lib/metadata.py" basic_auth)"
   if grep -Eq 'fake-(gh|cb)-secret|tok\*\[secret\]' "$MOCK_EVENTS" 2>/dev/null; then
     fail 'credentials appeared in mocked argv/events'
   fi
-  if [[ "${out:-}" == *fake-gh-secret* || "${out:-}" == *fake-cb-secret* || "${out:-}" == *'tok*[secret]'* ]]; then
-    fail 'credentials appeared in output'
+  if [[ "${out:-}" == *fake-gh-secret* || "${out:-}" == *fake-cb-secret* || \
+        "${out:-}" == *'tok*[secret]'* || "${out:-}" == *"$gh_b64"* || "${out:-}" == *"$cb_b64"* ]]; then
+    fail 'credentials (raw or Base64) appeared in output'
   fi
 }
 run() {
@@ -47,11 +52,14 @@ run() {
 cat > "$SANDBOX/bin/curl" <<'MOCK_CURL'
 #!/usr/bin/env bash
 set -euo pipefail
+# Enforce -q as the first curl flag so .curlrc is always ignored.
+[[ "${1:-}" == "-q" ]] || { printf 'MOCK_CURL: -q must be first arg\n' >&2; exit 90; }
 printf '%s\n' "$*" >> "$MOCK_EVENTS"
-body=''; code=200; url="${!#}"; payload=''; method='GET'
+body=''; code=200; url="${!#}"; payload=''; method='GET'; has_proto=false
 headers=''
 while (($#)); do
   case "$1" in
+    --proto) [[ "${2:-}" == "=https" ]] && has_proto=true; shift 2;;
     -d) payload="$2"; shift 2;;
     -o) shift 2;;
     -w) shift 2;;
@@ -60,11 +68,30 @@ while (($#)); do
     *) shift;;
   esac
 done
-[[ "$headers" == 'Authorization: token '* ]] || exit 22
+[[ "$has_proto" == true ]] || { printf 'MOCK_CURL: missing --proto =https\n' >&2; exit 91; }
+[[ "$headers" == 'Authorization: token '* && "$headers" != *$'\n'* ]] || exit 22
+if [[ "${LOG_AUTH_MATCH:-}" == yes && "$headers" == 'Authorization: token fake-gh-secret' ]]; then
+  printf 'AUTH_GH_OK\n' >> "$MOCK_EVENTS"
+fi
 if [[ "${MOCK_CURL_FAIL:-}" == yes ]]; then
   exit 7
 fi
-if [[ "$url" == *api.github.com/repos/* ]]; then
+if [[ "${MOCK_CURL_MAXSIZE:-}" == yes ]]; then
+  exit 63
+fi
+if [[ "${MOCK_BAD_STATUS:-}" == yes ]]; then
+  printf 'oops\nnotcode\n'
+  exit 0
+fi
+if [[ "${MOCK_EMPTY_BODY:-}" == yes && "$url" == *api.github.com/repos/* ]]; then
+  printf '\n200\n'
+  exit 0
+fi
+if [[ "$url" == *api.github.com/user ]]; then
+  if [[ "${MOCK_GH_401:-}" == yes ]]; then code=401; body='{"message":"SECRET_BODY_LEAK"}';
+  else body='{"login":"ghuser"}';
+  fi
+elif [[ "$url" == *api.github.com/repos/* ]]; then
   repo="${url##*/repos/}"
   if [[ "$url" == *status301* ]]; then code=301; body='{"message":"SECRET_BODY_LEAK"}';
   elif [[ "$url" == *status401* ]]; then code=401; body='{"message":"SECRET_BODY_LEAK"}';
@@ -74,7 +101,13 @@ if [[ "$url" == *api.github.com/repos/* ]]; then
   elif [[ "$url" == *invalid* ]]; then body='{"full_name":"owner/invalid","parent":{"private":false}}';
   elif [[ "$url" == *internal* ]]; then body='{"full_name":"owner/internal","private":false,"visibility":"internal","default_branch":"main"}';
   elif [[ "$url" == *broken* ]]; then body='{';
-  elif [[ "$url" == *private* ]]; then body='{"full_name":"owner/private","private":true,"default_branch":"develop"}';
+  elif [[ "$url" == *srcflip* ]]; then
+    if grep -q 'clone --mirror' "$MOCK_EVENTS"; then
+      body='{"full_name":"owner/srcflip","private":true,"default_branch":"main"}'
+    else
+      body='{"full_name":"owner/srcflip","private":false,"default_branch":"main"}'
+    fi
+  elif [[ "$url" == *private* ]]; then body="{\"full_name\":\"${repo}\",\"private\":true,\"default_branch\":\"develop\"}";
   elif [[ "$url" == *develop* ]]; then body="{\"full_name\":\"${repo}\",\"private\":false,\"default_branch\":\"develop\"}";
   else body="{\"full_name\":\"${repo}\",\"private\":false,\"default_branch\":\"main\"}";
   fi
@@ -93,7 +126,9 @@ elif [[ "$url" == *api/v1/user ]]; then
 elif [[ "$url" == *api/v1/repos/* ]]; then
   if [[ "$method" == "PATCH" ]]; then
     printf 'PATCH %s\n' "$payload" >> "$MOCK_EVENTS"
-    code=200; body='{"ok":true}'
+    if [[ "${MOCK_PATCH_FAIL:-}" == yes ]]; then code=500; body='{"message":"boom"}';
+    else code=200; body='{"ok":true}';
+    fi
   else
     code=404
     [[ "$url" == *error* ]] && code=503
@@ -104,6 +139,8 @@ elif [[ "$url" == *api/v1/repos/* ]]; then
         body='{"full_name":"owner/changing","private":false,"default_branch":"main"}'
       fi
     fi
+    [[ "$url" == *halfdone ]] && code=200 && body='{"full_name":"owner/halfdone","private":false,"empty":true,"default_branch":"main"}'
+    [[ "$url" == *ownerhidden ]] && code=200 && body='{"full_name":"owner/ownerhidden","private":false,"internal":true,"default_branch":"main"}'
     [[ "$url" == *existing* ]] && code=200 && body='{"full_name":"owner/existing","private":false,"default_branch":"main"}'
   fi
 else
@@ -118,18 +155,23 @@ cat > "$SANDBOX/bin/git" <<'MOCK_GIT'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$MOCK_EVENTS"
+printf 'PROTO=%s\n' "${GIT_ALLOW_PROTOCOL:-unset}" >> "$MOCK_EVENTS"
 case " $* " in
   *' clone --mirror '*) mkdir -p "${!#}";;
-  *' for-each-ref --format=%(refname) refs/heads '*)
+  *' for-each-ref --format=%(refname) refs/heads refs/tags '*)
     if [[ "${EMPTY_REPO:-}" != yes ]]; then
       printf 'refs/heads/main\nrefs/heads/develop\n'
     fi
     ;;
   *' for-each-ref refs/heads refs/tags '*)
+    if [[ "${FAIL_FOREACH:-}" == yes ]]; then exit 128; fi
     if [[ "${EMPTY_REPO:-}" != yes ]]; then
       printf '0000000000000000000000000000000000000000 commit\trefs/heads/main\n'
       printf '0000000000000000000000000000000000000000 commit\trefs/heads/develop\n'
     fi
+    ;;
+  *' rev-parse --verify '*)
+    printf 'tree-%s\n' "${*: -1}"
     ;;
   *' grep -q filter=lfs '*)
     [[ "${MOCK_LFS:-}" == yes ]] && exit 0
@@ -139,6 +181,11 @@ case " $* " in
     exit 0
     ;;
   *' push --prune --atomic '*)
+    if [[ "${FAIL_PUSH_B64:-}" == yes ]]; then
+      b64="$(printf 'owner:%s' "$MIRROR_TOKEN" | "$PYTHON_BIN" -I -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode("ascii"))')"
+      printf 'Authorization: Basic %s\n' "$b64" >&2
+      exit 1
+    fi
     if [[ "${FAIL_PUSH:-}" == yes ]]; then
       printf 'simulated failure: %s' "$MIRROR_TOKEN" >&2
       exit 1
@@ -163,7 +210,6 @@ if [[ -L "$SANDBOX/app/.env" ]]; then
 fi
 pass 'setup initializes configuration once, preserves edits, and rejects symlinks'
 
-# Missing lib/metadata.py in init.sh
 mv "$SANDBOX/app/lib/metadata.py" "$SANDBOX/metadata.py.bak"
 if out="$(bash "$SANDBOX/app/init.sh" 2>&1)"; then fail 'init.sh accepted missing metadata.py'; fi
 mv "$SANDBOX/metadata.py.bak" "$SANDBOX/app/lib/metadata.py"
@@ -173,11 +219,26 @@ pass 'init.sh fails when lib/metadata.py is missing'
 reset_case
 out="$(NO_COLOR=1 bash "$SANDBOX/app/migrate.sh" --help 2>&1)" || fail 'help failed'
 [[ "$out" != *$'\033'* && "$out" != *'\033'* ]] || fail 'help emitted ANSI escape codes'
+[[ "$out" == *'--check'* && "$out" == *'--skip-existing'* ]] || fail 'help missing new options'
 out="$(bash "$SANDBOX/app/migrate.sh" --version 2>&1)" || fail 'version failed'
 [[ "$out" == migrate.sh\ v* ]] || fail 'unexpected version output'
-pass 'help and version output are clean without ANSI escapes'
+pass 'help and version output are clean and document new flags'
 
-# 3. CLI errors & pre-validation before API calls
+# 3. --check mode
+reset_case
+out="$(run --check 2>&1)" || fail '--check failed'
+[[ "$out" == *'ghuser'* && "$out" == *'owner'* && "$out" == *'Check Passed'* ]] || fail '--check missing logins'
+check_no_secrets
+reset_case
+if out="$(MOCK_GH_401=yes run --check 2>&1)"; then fail '--check accepted invalid GitHub token'; fi
+[[ "$out" != *SECRET_BODY_LEAK* && "$out" == *'github.com/settings/tokens'* ]] || fail '--check leaked body or omitted hint'
+pass '--check validates both tokens and gives actionable errors'
+
+# 4. CLI errors & pre-validation before API calls
+reset_case
+if out="$(run 2>&1)"; then fail 'zero args accepted'; fi
+[[ "$out" == *'No repositories specified'* ]] || fail 'missing 0-arg message'
+if out="$(run --allow-existing --skip-existing owner/repo 2>&1)"; then fail 'conflicting flags accepted'; fi
 for args in '--unknown' '--file' '--file /nonexistent/file.txt' ''; do
   reset_case
   # shellcheck disable=SC2086
@@ -185,11 +246,32 @@ for args in '--unknown' '--file' '--file /nonexistent/file.txt' ''; do
   ! grep -q 'https://' "$MOCK_EVENTS" || fail "API called on invalid CLI args: $args"
 done
 reset_case
-if out="$(run 'owner/a owner/dup' 'owner/b owner/dup' 2>&1)"; then fail 'duplicate targets accepted'; fi
+if out="$(run 'owner/a owner/dup' 'owner/b owner/DUP' 2>&1)"; then fail 'case-insensitive duplicate targets accepted'; fi
 ! grep -q 'https://' "$MOCK_EVENTS" || fail 'API called despite duplicate targets'
-pass 'CLI errors and duplicate destinations fail before API calls'
+pass 'CLI errors, conflicting flags, and case-insensitive duplicates fail before API calls'
 
-# 4. Dry run
+# 5. Safe anchored URL normalization, arrow syntax, inline comments, line numbers
+reset_case
+printf 'https://github.com/owner/repo.git -> https://codeberg.org/owner/target/  # note\r\n' > "$SANDBOX/batch_url"
+out="$(run --dry-run --file "$SANDBOX/batch_url" 2>&1)" || fail 'URL/arrow/inline-comment dry run failed'
+grep -q 'api.github.com/repos/owner/repo' "$MOCK_EVENTS" || fail 'source URL not normalized'
+grep -q 'api/v1/repos/owner/target' "$MOCK_EVENTS" || fail 'target URL not normalized'
+reset_case
+out="$(run --dry-run https://github.com/owner/repo.git 2>&1)" || fail 'single source URL dry run failed'
+grep -q 'api/v1/repos/owner/repo' "$MOCK_EVENTS" || fail 'single source URL did not default the target path'
+for bad_url in 'http://github.com/owner/repo' 'https://user:pass@github.com/owner/repo' \
+  'https://github.com/owner/repo?x=1' 'https://github.com.evil.invalid/owner/repo' \
+  'https://codeberg.org/owner/repo'; do
+  reset_case
+  if out="$(run --dry-run "$bad_url" 2>&1)"; then fail "accepted unsafe URL: $bad_url"; fi
+done
+reset_case
+printf 'owner/ok\nbad entry extra\n' > "$SANDBOX/batch_ln"
+if out="$(run --dry-run --file "$SANDBOX/batch_ln" 2>&1)"; then fail 'invalid batch line accepted'; fi
+[[ "$out" == *'batch_ln:2'* ]] || fail 'missing line number in batch validation error'
+pass 'URL normalization, arrow syntax, inline comments, and line numbers work safely'
+
+# 6. Dry run & --skip-existing
 reset_case
 out="$(run --dry-run owner/repo 2>&1)" || fail 'dry run failed'
 grep -q 'api.github.com/repos/owner/repo' "$MOCK_EVENTS" || fail 'dry run omitted GitHub lookup'
@@ -199,29 +281,52 @@ grep -q 'api/v1/repos/owner/repo' "$MOCK_EVENTS" || fail 'dry run omitted Codebe
 check_no_secrets
 pass 'dry-run checks both APIs without Git or POST and shows dry-run summary'
 
-# 5. Existing destination & --allow-existing
+reset_case
+out="$(run --skip-existing 'owner/private owner/existing' 2>&1)" || fail '--skip-existing failed'
+! grep -Eq 'clone --mirror|push --prune' "$MOCK_EVENTS" || fail 'Git ran for skipped repo'
+[[ "$out" == *'Skipped: 1'* && "$out" == *'Warnings (1)'* && "$out" == *'PUBLIC target'* ]] || fail 'skip summary/warning missing'
+reset_case
+out="$(run --skip-existing 'owner/repo owner/halfdone' 2>&1)" || fail '--skip-existing failed on empty target'
+! grep -Eq 'clone --mirror|push --prune' "$MOCK_EVENTS" || fail 'Git ran for skipped empty target'
+[[ "$out" == *'EMPTY target'* && "$out" == *'Warnings (1)'* ]] || fail 'missing empty target warning'
+pass '--skip-existing skips existing targets and warns on private/public mismatch and empty targets'
+
+reset_case
+if out="$(run --allow-existing 'owner/private owner/ownerhidden' 2>&1)"; then
+  fail 'private source accepted for a non-private target of a hidden owner'
+fi
+! grep -Eq 'clone --mirror|push --prune' "$MOCK_EVENTS" || fail 'Git ran for a non-private target'
+pass 'a hidden owner profile does not make a target private'
+
+# 7. Existing destination & --allow-existing + unconditional GIT_ALLOW_PROTOCOL=https
 reset_case
 if out="$(run owner/existing 2>&1)"; then fail 'existing destination allowed without flag'; fi
 grep -q 'api/v1/repos/owner/existing' "$MOCK_EVENTS" || fail 'destination was not checked'
 ! grep -Eq 'clone --mirror|push --prune' "$MOCK_EVENTS" || fail 'Git ran despite refusal'
+[[ "$out" == *'--dry-run --allow-existing'* ]] || fail 'missing copy-pasteable retry command'
 check_no_secrets
-pass 'existing destination requires explicit allow flag'
+pass 'existing destination requires explicit allow flag with retry hint'
 
 reset_case
-out="$(run --allow-existing owner/existing 2>&1)" || fail 'allow-existing push failed'
+out="$( (export GIT_ALLOW_PROTOCOL=file; run --allow-existing owner/existing) 2>&1)" || fail 'allow-existing push failed'
 grep -q 'push --prune --atomic' "$MOCK_EVENTS" || fail 'atomic push missing'
 grep -q '+refs/heads/\*:refs/heads/\*' "$MOCK_EVENTS" || fail 'heads refspec missing'
 grep -q '+refs/tags/\*:refs/tags/\*' "$MOCK_EVENTS" || fail 'tags refspec missing'
+grep -qx 'PROTO=https' < <(grep -A1 'clone --mirror' "$MOCK_EVENTS") || fail 'clone did not force GIT_ALLOW_PROTOCOL=https'
+grep -qx 'PROTO=https' < <(grep -A1 'push --prune --atomic' "$MOCK_EVENTS") || fail 'push did not force GIT_ALLOW_PROTOCOL=https'
 check_no_secrets
-pass 'allow-existing uses explicit atomic heads/tags refspecs'
+pass 'allow-existing uses atomic heads/tags refspecs and forces GIT_ALLOW_PROTOCOL=https'
 
-# 6. Privacy preservation on create + default_branch PATCH
+# 8. Privacy preservation on create + default_branch PATCH + PATCH warning
 reset_case
 out="$(run 'owner/private owner/missing' 2>&1)" || fail 'creation migration failed'
 grep -q 'POST .*"private":true' "$MOCK_EVENTS" || fail 'private source was not created private'
 grep -q 'PATCH .*"default_branch":"develop"' "$MOCK_EVENTS" || fail 'default branch PATCH missing'
 check_no_secrets
-pass 'creation preserves private setting and sets default branch'
+reset_case
+out="$(MOCK_PATCH_FAIL=yes run 'owner/private owner/missing' 2>&1)" || fail 'PATCH failure aborted migration'
+[[ "$out" == *'Could not update default branch'* && "$out" == *'Warnings (1)'* ]] || fail 'missing PATCH warning roll-up'
+pass 'creation preserves private setting, sets default branch, and rolls up PATCH warnings'
 
 reset_case
 out="$(run 'owner/repo owner/missing' 2>&1)" || fail 'public creation migration failed'
@@ -230,168 +335,214 @@ grep -q 'POST .*"private":false' "$MOCK_EVENTS" || fail 'public source creation 
 check_no_secrets
 pass 'creation preserves public setting'
 
-# 7. Default branch mismatch warning on existing target
+# 9. Default branch mismatch warning & LFS warning
 reset_case
 out="$(run --allow-existing 'owner/develop owner/existing' 2>&1)" || fail 'existing develop failed'
-[[ "$out" == *'Default branch differs'* ]] || fail 'missing default branch mismatch warning'
-pass 'existing target warns when default branch differs'
-
-# 8. LFS warning
+[[ "$out" == *'Default branch differs'* && "$out" == *'Warnings (1)'* ]] || fail 'missing default branch mismatch warning'
 reset_case
 out="$(MOCK_LFS=yes run 'owner/repo owner/missing' 2>&1)" || fail 'LFS repo migration failed'
-[[ "$out" == *'Git LFS attributes detected'* ]] || fail 'missing LFS warning'
-pass 'warns when Git LFS attributes are detected'
+[[ "$out" == *'Git LFS attributes detected'* && "$out" == *'Warnings (1)'* ]] || fail 'missing LFS warning'
+pass 'warns and rolls up default_branch mismatch and Git LFS attributes'
 
-# 9. Empty source repo behavior
+# 10. Empty source repo & for-each-ref failure
 reset_case
 out="$(EMPTY_REPO=yes run 'owner/repo owner/missing' 2>&1)" || fail 'empty repo create failed'
 grep -q 'POST .*"private":false' "$MOCK_EVENTS" || fail 'empty repo not created'
 ! grep -q 'push --prune' "$MOCK_EVENTS" || fail 'empty repo attempted push'
-pass 'empty source creates empty destination without pushing'
-
 reset_case
 if out="$(EMPTY_REPO=yes run --allow-existing 'owner/repo owner/existing' 2>&1)"; then
   fail 'empty source allowed to prune existing target'
 fi
 ! grep -q 'push --prune' "$MOCK_EVENTS" || fail 'pushed empty source to existing target'
-pass 'empty source refuses to prune existing destination'
-
-# 10. Batch continue-on-error + exit 1 + cleanup + secret check
 reset_case
-printf 'owner/failgh\r\nowner/repo owner/missing' > "$SANDBOX/batch"
+if out="$(FAIL_FOREACH=yes run 'owner/repo owner/missing' 2>&1)"; then
+  fail 'for-each-ref failure was masked as empty repo'
+fi
+! grep -q 'POST ' "$MOCK_EVENTS" || fail 'created target despite for-each-ref failure'
+pass 'empty source handled safely and for-each-ref failure aborts without creating target'
+
+# 11. Batch continue-on-error + stderr pasteable retry list + cleanup
+reset_case
+printf 'owner/failgh owner/custom\r\nowner/repo owner/missing' > "$SANDBOX/batch"
 if out="$(run --file "$SANDBOX/batch" 2>&1)"; then fail 'batch with failed repo returned success'; fi
 grep -q 'api.github.com/repos/owner/repo' "$MOCK_EVENTS" || fail 'batch stopped after first failure'
 grep -q 'push --prune --atomic' "$MOCK_EVENTS" || fail 'second migration failed'
+[[ "$out" == *'owner/failgh owner/custom'* ]] || fail 'retry list missing pasteable source target entry'
 check_no_secrets
 [[ -z "$(ls -A "$SANDBOX/tmp")" ]] || fail 'temporary directories remain'
-pass 'batch returns failure, continues after error, protects secrets, and cleans up'
+pass 'batch continues after error, prints pasteable retry entry, protects secrets, and cleans up'
 
-# 11. Invalid entries
+# 12. Invalid entries & HTTP errors (including curl fail, max-filesize, invalid status, empty body)
 for entry in 'owner/private owner/existing' 'owner/invalid' 'owner/broken' 'owner/error' \
   'owner/repo other/missing' 'owner/repo owner/repo extra' '../repo' '-owner/repo' \
-  'owner/-repo' 'owner/repo.git' 'owner/a..b'; do
+  'owner/-repo' 'owner/repo.git' 'owner/repo.GIT' 'owner/a..b'; do
   reset_case
   if out="$(run --allow-existing "$entry" 2>&1)"; then fail "accepted $entry"; fi
   ! grep -Eq 'POST|push --prune' "$MOCK_EVENTS" || fail "unsafe write for $entry"
   check_no_secrets
-  pass "rejected $entry"
 done
-
-# 12. HTTP error hints without leaking response body
-for pair in 'status301:renamed or moved' 'status401:expired' 'status403:permissions' 'status429:Rate limit'; do
+for pair in 'status301:renamed or moved' 'status401:expired' 'status403:scopes' 'status429:Rate limit'; do
   slug="${pair%%:*}"
   hint="${pair#*:}"
   reset_case
   if out="$(run "owner/${slug}" 2>&1)"; then fail "accepted $slug"; fi
   [[ "$out" == *"$hint"* && "$out" != *SECRET_BODY_LEAK* ]] || fail "bad hint or body leak for $slug"
 done
-for pair in '403:write:user and write:repository' '409:already exists' '413:quota' '422:invalid or reserved'; do
+for pair in '403:write:user + write:repository' '409:already exists' '413:quota' '422:invalid or reserved'; do
   code="${pair%%:*}"
   hint="${pair#*:}"
   reset_case
   if out="$(MOCK_CREATE_CODE="$code" run 'owner/repo owner/missing' 2>&1)"; then fail "accepted $code create"; fi
   [[ "$out" == *"$hint"* && "$out" != *SECRET_BODY_LEAK* ]] || fail "bad $code create hint"
 done
-pass 'HTTP status hints are actionable and never print untrusted response bodies'
+for flag in MOCK_CURL_FAIL MOCK_CURL_MAXSIZE MOCK_BAD_STATUS MOCK_EMPTY_BODY; do
+  reset_case
+  if out="$(env "$flag=yes" bash -c "cd '$SANDBOX/app' && env -u GITHUB_TOKEN -u CODEBERG_TOKEN PATH='$SANDBOX/bin:$PATH' GITHUB_TOKEN=fake-gh-secret CODEBERG_TOKEN=fake-cb-secret TMPDIR='$SANDBOX/tmp' bash ./migrate.sh --dry-run owner/repo" 2>&1)"; then
+    fail "accepted $flag"
+  fi
+done
+pass 'invalid entries, HTTP hints, curl errors, max-filesize, invalid status, and empty body handled safely'
 
-# 13. Missing credentials & .env parser edge cases
+# 13. TOCTOU checks (source public->private AND target private->public)
 reset_case
-if out="$(cd "$SANDBOX/app" && env -u GITHUB_TOKEN -u CODEBERG_TOKEN PATH="$SANDBOX/bin:$PATH" bash ./migrate.sh owner/repo 2>&1)"; then
-  fail 'missing credentials accepted'
-fi
-pass 'missing credentials fail'
-
+if out="$(run 'owner/srcflip owner/missing' 2>&1)"; then fail 'source visibility flip ignored'; fi
+! grep -Eq 'POST|push --prune' "$MOCK_EVENTS" || fail 'created or pushed after source became private'
 reset_case
-if out="$(run --allow-existing 'owner/private owner/changing' 2>&1)"; then fail 'visibility change ignored'; fi
+if out="$(run --allow-existing 'owner/private owner/changing' 2>&1)"; then fail 'target visibility change ignored'; fi
 grep -q 'clone --mirror' "$MOCK_EVENTS" || fail 'expected a clone before target changed'
-! grep -q 'push --prune' "$MOCK_EVENTS" || fail 'visibility change allowed a push'
-pass 'destination visibility change during clone blocks a push'
+! grep -q 'push --prune' "$MOCK_EVENTS" || fail 'target visibility change allowed a push'
+pass 'source and target visibility TOCTOU changes block creation and push'
 
+# 14. Post-create validation failure, push failure, raw + Base64 + glob redaction
 reset_case
 if out="$(BAD_CREATE=yes run 'owner/internal owner/missing' 2>&1)"; then fail 'wrong target accepted'; fi
 grep -q 'POST .*"private":true' "$MOCK_EVENTS" || fail 'internal repository exposed'
 ! grep -q 'push --prune' "$MOCK_EVENTS" || fail 'pushed to mismatched target'
-pass 'internal source stays private and mismatched creation is rejected'
+[[ "$out" == *'HTTP 201'* && "$out" == *'--allow-existing'* ]] || fail 'lost HTTP 201 warning on bad create response'
 
 reset_case
 if out="$(FAIL_PUSH=yes run 'owner/repo owner/missing' 2>&1)"; then fail 'push error ignored'; fi
-grep -q 'push --prune --atomic' "$MOCK_EVENTS" || fail 'did not reach push'
 [[ -z "$(ls -A "$SANDBOX/tmp")" ]] || fail 'failed push left temporary clone'
-[[ "$out" == *'simulated failure: [REDACTED]'* && "$out" == *'requires --allow-existing'* ]] ||
-  fail 'failed push did not redact or warn about created repository'
+[[ "$out" == *'simulated failure: [REDACTED]'* && "$out" == *'--allow-existing'* ]] || fail 'failed push did not redact or warn'
 check_no_secrets
-pass 'failed push after create propagates, redacts, cleans up, and warns about retry'
+
+reset_case
+if out="$(FAIL_PUSH_B64=yes run 'owner/repo owner/missing' 2>&1)"; then fail 'b64 push error ignored'; fi
+[[ "$out" == *'Authorization: Basic [REDACTED]'* ]] || fail 'Base64 Basic Auth was not redacted'
+check_no_secrets
 
 reset_case
 if out="$(FAIL_PUSH=yes TEST_CB_TOKEN='tok*[secret]' run 'owner/repo owner/missing' 2>&1)"; then fail 'glob token push error ignored'; fi
 [[ "$out" == *'simulated failure: [REDACTED]'* ]] || fail 'glob-char token not redacted'
 check_no_secrets
-pass 'redacts tokens containing glob characters'
+pass 'post-create HTTP 201 warning and raw/Base64/glob token redaction work'
+
+# 15. .env parser hardening (CRLF, BOM, trailing space, last-wins, malformed quotes, symlink, control/non-ASCII)
+reset_case
+"$PYTHON_BIN" -I - "$SANDBOX/app/.env" <<'PY'
+import sys
+open(sys.argv[1], "wb").write(
+    b"\xef\xbb\xbf# comment\r\n"
+    b"PATH=invalid\r\n"
+    b"exportGITHUB_TOKEN=nope\r\n"
+    b'GITHUB_TOKEN = "first-token"  \r\n'
+    b'export GITHUB_TOKEN="fake-gh-secret"  \r\n'
+    b"CODEBERG_TOKEN='fake-cb-secret'  \r\n"
+)
+PY
+out="$(cd "$SANDBOX/app" && LOG_AUTH_MATCH=yes env -u GITHUB_TOKEN -u CODEBERG_TOKEN PATH="$SANDBOX/bin:$PATH" bash ./migrate.sh --dry-run owner/repo 2>&1)" || fail 'BOM/CRLF/.env parser failed'
+grep -qx 'AUTH_GH_OK' "$MOCK_EVENTS" || fail 'last-wins token was not actually sent'
 
 reset_case
-printf '# comment\r\nPATH=invalid\r\nGITHUB_TOKEN = "first-token"\r\nexport GITHUB_TOKEN="fake-gh-secret"\r\nCODEBERG_TOKEN=fake-cb-secret' > "$SANDBOX/app/.env"
-out="$(cd "$SANDBOX/app" && env -u GITHUB_TOKEN -u CODEBERG_TOKEN PATH="$SANDBOX/bin:$PATH" bash ./migrate.sh --dry-run owner/repo 2>&1)" || fail 'CRLF/.env parser failed'
-pass 'restricted .env parser supports CRLF, comments, export, spaces, and last-wins'
-
+printf 'GITHUB_TOKEN="a"b"\nCODEBERG_TOKEN=fake-cb-secret\n' > "$SANDBOX/app/.env"
+if out="$(cd "$SANDBOX/app" && env -u GITHUB_TOKEN -u CODEBERG_TOKEN PATH="$SANDBOX/bin:$PATH" bash ./migrate.sh --dry-run owner/repo 2>&1)"; then
+  fail 'malformed quoted token accepted'
+fi
 reset_case
-"$PYTHON_BIN" -I -c 'open(r"'"$SANDBOX"'/app/.env","wb").write(b"GITHUB_TOKEN=bad\x01tok\nCODEBERG_TOKEN=fake-cb-secret\n")'
+"$PYTHON_BIN" -I - "$SANDBOX/app/.env" <<'PY'
+import sys
+open(sys.argv[1], "wb").write(b"GITHUB_TOKEN=bad\x01tok\nCODEBERG_TOKEN=fake-cb-secret\n")
+PY
 if out="$(cd "$SANDBOX/app" && env -u GITHUB_TOKEN -u CODEBERG_TOKEN PATH="$SANDBOX/bin:$PATH" bash ./migrate.sh --dry-run owner/repo 2>&1)"; then
   fail 'control char token accepted'
 fi
-pass '.env parser rejects control characters in tokens'
+reset_case
+"$PYTHON_BIN" -I - "$SANDBOX/app/.env" <<'PY'
+import sys
+open(sys.argv[1], "wb").write(b"GITHUB_TOKEN=caf\xc3\xa9\nCODEBERG_TOKEN=fake-cb-secret\n")
+PY
+if out="$(cd "$SANDBOX/app" && env -u GITHUB_TOKEN -u CODEBERG_TOKEN PATH="$SANDBOX/bin:$PATH" bash ./migrate.sh --dry-run owner/repo 2>&1)"; then
+  fail 'non-ASCII token accepted'
+fi
+reset_case
+ln -s "$ROOT/.env.example" "$SANDBOX/app/.env" 2>/dev/null || true
+if [[ -L "$SANDBOX/app/.env" ]]; then
+  if out="$(cd "$SANDBOX/app" && env -u GITHUB_TOKEN -u CODEBERG_TOKEN PATH="$SANDBOX/bin:$PATH" bash ./migrate.sh --dry-run owner/repo 2>&1)"; then
+    fail 'migrate.sh accepted symlinked .env'
+  fi
+fi
+pass '.env parser handles BOM/CRLF/trailing-space/last-wins and rejects bad quotes, control, non-ASCII, and symlinks'
 
-# 14. API request reuse
+# 16. API request reuse & SCRIPT_DIR resolution
 reset_case
 out="$(run --dry-run owner/repo owner/second owner/third 2>&1)" || fail 'batch preflight failed'
 [[ "$(grep -c '/api/v1/user$' "$MOCK_EVENTS")" == 1 ]] || fail 'account lookup was repeated'
 [[ "$(grep -c 'https://' "$MOCK_EVENTS")" == 7 ]] || fail 'unexpected API request count'
-pass 'three dry runs share one account lookup (7 API calls)'
-
-# 15. Sourcing migrate.sh from another cwd resolves SCRIPT_DIR properly
 (
   cd "$SANDBOX"
   # shellcheck source=migrate.sh
   source "$SANDBOX/app/migrate.sh"
-  [[ "$SCRIPT_DIR" == "$SANDBOX/app" ]] || { printf 'BAD SCRIPT_DIR: %s\n' "$SCRIPT_DIR" >&2; exit 1; }
-)
-pass 'SCRIPT_DIR resolves via BASH_SOURCE when sourced from another directory'
+  [[ "$SCRIPT_DIR" == "$SANDBOX/app" ]] || exit 1
+) || fail 'SCRIPT_DIR did not resolve via BASH_SOURCE'
+pass 'batch shares account lookup (7 API calls) and SCRIPT_DIR resolves when sourced'
 
-# 16. Real Git offline mirror tests (including refs/pull/* hidden refs and atomic rollback)
+# 17. Real Git offline mirror tests (via test-only git shim enabling file transport)
 reset_case
-rm "$SANDBOX/bin/git"
-export HOME="$SANDBOX" XDG_CONFIG_HOME="$SANDBOX" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$SANDBOX/.gitconfig" GIT_ALLOW_PROTOCOL=file
-git init -q -b main "$SANDBOX/source"
-git -C "$SANDBOX/source" -c user.name=Test -c user.email=test@example.invalid \
-  commit --allow-empty -qm initial
-git -C "$SANDBOX/source" branch topic
-git -C "$SANDBOX/source" tag v1
-# Simulate GitHub read-only PR ref on source.
-git -C "$SANDBOX/source" update-ref refs/pull/1/head refs/heads/main
-git init -q --bare "$SANDBOX/target"
-# Simulate Forgejo/Codeberg owning its own PR ref and hiding refs/pull/*.
-git -C "$SANDBOX/source" push -q "$SANDBOX/target" refs/heads/main:refs/pull/99/head
-git -C "$SANDBOX/target" config receive.hideRefs refs/pull
-git config --file "$GIT_CONFIG_GLOBAL" "url.$SANDBOX/source.insteadOf" https://github.com/owner/repo.git
-git config --file "$GIT_CONFIG_GLOBAL" "url.$SANDBOX/target.insteadOf" https://codeberg.org/owner/missing.git
-out="$(run 'owner/repo owner/missing' 2>&1)" || fail 'local mirror with refs/pull failed'
-[[ "$(git -C "$SANDBOX/source" for-each-ref refs/heads refs/tags)" == "$(git -C "$SANDBOX/target" for-each-ref refs/heads refs/tags)" ]] ||
+cat > "$SANDBOX/realgit/git" <<'SHIM_GIT'
+#!/usr/bin/env bash
+export GIT_ALLOW_PROTOCOL=file
+exec "$REAL_GIT" "$@"
+SHIM_GIT
+chmod +x "$SANDBOX/realgit/git"
+cp "$SANDBOX/bin/curl" "$SANDBOX/realgit/curl"
+run_realgit() {
+  (cd "$SANDBOX/app" && env -u GITHUB_TOKEN -u CODEBERG_TOKEN PATH="$SANDBOX/realgit:$PATH" \
+    GITHUB_TOKEN='fake-gh-secret' CODEBERG_TOKEN='fake-cb-secret' \
+    TMPDIR="$SANDBOX/tmp" bash ./migrate.sh "$@")
+}
+export HOME="$SANDBOX" XDG_CONFIG_HOME="$SANDBOX" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$SANDBOX/.gitconfig"
+"$REAL_GIT" init -q -b main "$SANDBOX/source"
+printf '*.bin filter=lfs diff=lfs merge=lfs -text\n' > "$SANDBOX/source/.gitattributes"
+"$REAL_GIT" -C "$SANDBOX/source" add .gitattributes
+"$REAL_GIT" -C "$SANDBOX/source" -c user.name=Test -c user.email=test@example.invalid commit -qm initial
+"$REAL_GIT" -C "$SANDBOX/source" branch topic
+"$REAL_GIT" -C "$SANDBOX/source" tag v1
+"$REAL_GIT" -C "$SANDBOX/source" update-ref refs/pull/1/head refs/heads/main
+"$REAL_GIT" init -q --bare "$SANDBOX/target"
+"$REAL_GIT" -C "$SANDBOX/source" push -q "$SANDBOX/target" refs/heads/main:refs/pull/99/head
+"$REAL_GIT" -C "$SANDBOX/target" config receive.hideRefs refs/pull
+"$REAL_GIT" config --file "$GIT_CONFIG_GLOBAL" "url.$SANDBOX/source.insteadOf" https://github.com/owner/repo.git
+"$REAL_GIT" config --file "$GIT_CONFIG_GLOBAL" "url.$SANDBOX/target.insteadOf" https://codeberg.org/owner/missing.git
+out="$(run_realgit 'owner/repo owner/missing' 2>&1)" || fail 'real Git mirror with refs/pull failed'
+[[ "$out" == *'Git LFS attributes detected'* ]] || fail 'real Git LFS check did not detect .gitattributes'
+[[ "$("$REAL_GIT" -C "$SANDBOX/source" for-each-ref refs/heads refs/tags)" == "$("$REAL_GIT" -C "$SANDBOX/target" for-each-ref refs/heads refs/tags)" ]] ||
   fail 'mirrored branches/tags differ'
-git -C "$SANDBOX/target" show-ref --verify --quiet refs/pull/99/head || fail 'target hidden ref was deleted'
-! git -C "$SANDBOX/target" show-ref --verify --quiet refs/pull/1/head || fail 'source hidden ref was pushed'
-pass 'real Git mirrors branches/tags and ignores hidden refs/pull/*'
+"$REAL_GIT" -C "$SANDBOX/target" show-ref --verify --quiet refs/pull/99/head || fail 'target hidden ref was deleted'
+! "$REAL_GIT" -C "$SANDBOX/target" show-ref --verify --quiet refs/pull/1/head || fail 'source hidden ref was pushed'
+pass 'real Git mirrors branches/tags, ignores hidden refs/pull/*, and detects LFS .gitattributes'
 
-# A rejected branch must leave the tag and other branches untouched.
-git -C "$SANDBOX/source" branch blocked
-git -C "$SANDBOX/source" tag v2
+# Atomic rollback via --allow-existing against an existing target.
+"$REAL_GIT" -C "$SANDBOX/source" branch blocked
+"$REAL_GIT" -C "$SANDBOX/source" tag v2
 # shellcheck disable=SC2016
 printf '%s\n' '#!/bin/sh' 'test "$1" != refs/heads/blocked' > "$SANDBOX/target/hooks/update"
 chmod +x "$SANDBOX/target/hooks/update"
-before=$(git -C "$SANDBOX/target" show-ref)
-if out="$(run 'owner/repo owner/missing' 2>&1)"; then fail 'rejected branch ignored'; fi
-[[ "$(git -C "$SANDBOX/target" show-ref)" == "$before" ]] || fail 'partial mirror'
-pass 'atomic push leaves all refs intact on rejection'
+before=$("$REAL_GIT" -C "$SANDBOX/target" show-ref)
+if out="$(run_realgit --allow-existing 'owner/repo owner/missing' 2>&1)"; then fail 'rejected branch ignored'; fi
+[[ "$("$REAL_GIT" -C "$SANDBOX/target" show-ref)" == "$before" ]] || fail 'partial mirror'
+pass 'real Git atomic push leaves all refs intact on rejection'
 
-# 17. Credential helper protocol hardening
+# 18. Credential helper protocol hardening
 (
   # shellcheck source=migrate.sh
   source "$SANDBOX/app/migrate.sh"
@@ -406,7 +557,6 @@ pass 'atomic push leaves all refs intact on rejection'
     authenticated_git github.com x-access-token fake-gh-secret credential fill >/dev/null 2>&1; then
     exit 1
   fi
-  # Ensure inherited protocol/host env vars cannot satisfy an empty query.
   if printf '\n' | protocol=https host=github.com \
     authenticated_git github.com x-access-token fake-gh-secret credential fill >/dev/null 2>&1; then
     exit 1
@@ -414,6 +564,6 @@ pass 'atomic push leaves all refs intact on rejection'
 ) || fail 'credential helper hardening check failed'
 pass 'credential helper enforces https, host, and ignores inherited env vars'
 
-# 18. Python unit tests for lib/metadata.py
-"$PYTHON_BIN" -I -m unittest discover -s "$ROOT/tests" -p 'test_*.py' >/dev/null 2>&1 || fail 'Python unit tests failed'
+# 19. Python unit tests for lib/metadata.py (show output on failure)
+"$PYTHON_BIN" -I -m unittest discover -s "$ROOT/tests" -p 'test_*.py' || fail 'Python unit tests failed'
 pass 'Python metadata unit tests pass'

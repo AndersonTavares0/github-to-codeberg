@@ -7,6 +7,7 @@
 # repository privacy settings and keeping tokens out of URLs and arguments.
 #
 # Usage:
+#   bash migrate.sh --check
 #   bash migrate.sh <github_user/repo> [more repos...]
 #   bash migrate.sh --file repos.txt
 #
@@ -35,6 +36,8 @@ CB_BASIC_AUTH=""
 HTTP_CODE=""
 API_BODY=""
 WORK_DIR=""
+TARGET_DEFAULT_BRANCH=""
+CREATED_TARGET=false
 
 # Colors (initialized per TTY in init_colors; honors NO_COLOR and TERM=dumb)
 C_GREEN=""
@@ -50,9 +53,11 @@ E_RESET=""
 # Migration counters
 TOTAL_COUNT=0
 SUCCESS_COUNT=0
+SKIPPED_COUNT=0
 FAIL_COUNT=0
 DRY_CREATE_COUNT=0
 DRY_MIRROR_COUNT=0
+WARNINGS_SUMMARY=()
 
 # Pre-validated queue
 PARSED_SOURCES=()
@@ -93,6 +98,11 @@ log_warn() {
     printf '%b[WARN]%b  %s\n' "$E_YELLOW" "$E_RESET" "$*" >&2
 }
 
+record_warning() {
+    log_warn "$1"
+    WARNINGS_SUMMARY+=("$1")
+}
+
 log_error() {
     printf '%b[ERROR]%b %s\n' "$E_RED" "$E_RESET" "$*" >&2
 }
@@ -127,25 +137,31 @@ usage() {
 ${SCRIPT_NAME} v${VERSION} - GitHub to Codeberg Migration Tool
 
 Usage:
+  bash ${SCRIPT_NAME} --check
   bash ${SCRIPT_NAME} [options] <github_user/repo> [more repos...]
   bash ${SCRIPT_NAME} [options] --file <repos.txt>
 
 Arguments:
-  github_user/repo     Source repository on GitHub (e.g. octocat/hello-world).
-                       Quote "source target" to rename on Codeberg.
+  github_user/repo     Source repository on GitHub (owner/repo or an anchored
+                       https://github.com/owner/repo[.git] URL).
+                       Quote "source target" to rename on Codeberg; target may
+                       also use https://codeberg.org/owner/repo[.git].
 
 Options:
   -h, --help           Show this help message
   -v, --version        Show version
+  --check              Verify dependencies and that both API tokens are accepted
+                       (no repo needed; does not test token scopes)
   --dry-run            Check both APIs without cloning, creating or pushing
   --allow-existing     Allow overwriting and pruning refs on existing targets
+  --skip-existing      Skip destinations that already exist on Codeberg
   --file <path>        Read repository list from a text file (one per line)
   --                   Stop parsing options
 
 Batch File Format (repos.txt):
-  One source per line, optionally followed by a target owner/repo.
-  Lines starting with # and empty lines are ignored. Inline comments are not
-  supported.
+  One source per line, optionally followed by a target owner/repo (or
+  "source -> target"). Lines starting with # and empty lines are ignored.
+  Inline comments prefixed by whitespace (" # ...") are also ignored.
 
 Environment:
   GITHUB_TOKEN         Personal access token for GitHub (.env or export)
@@ -163,14 +179,15 @@ Privacy and Refs:
   a warning is logged when LFS attributes are detected.
 
 Exit Codes:
-  0                    All entries succeeded (or passed dry run)
+  0                    All entries succeeded (or passed check / dry run)
   1                    Configuration, validation, or migration error
 
 Examples:
+  bash ${SCRIPT_NAME} --check
   bash ${SCRIPT_NAME} --dry-run octocat/hello-world
   bash ${SCRIPT_NAME} "octocat/hello-world myuser/hello-world"
   bash ${SCRIPT_NAME} --allow-existing "octocat/hello-world myuser/hello-world"
-  bash ${SCRIPT_NAME} --file repos.txt
+  bash ${SCRIPT_NAME} --skip-existing --file repos.txt
 EOF
     exit 0
 }
@@ -205,9 +222,8 @@ validate_dependencies() {
     local candidate py_ver
     for candidate in python3 python; do
         if command -v "$candidate" &>/dev/null && \
-            py_ver="$("$candidate" -I -c 'import json, sys; sys.exit(0 if sys.version_info >= (3, 6) else 1);' 2>/dev/null)"; then
+            py_ver="$("$candidate" -I -c 'import json, sys; sys.exit(1) if sys.version_info < (3, 6) else print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null)"; then
             PYTHON="$candidate"
-            py_ver="$("$PYTHON" -I -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null || true)"
             log_success "'${PYTHON}' found: $(command -v "$PYTHON") (${py_ver})"
             return 0
         fi
@@ -228,20 +244,18 @@ warn_env_permissions() {
     else
         return 0
     fi
-    if [[ "$mode" =~ ^[0-7]{3,4}$ ]]; then
-        local group_other="${mode: -2}"
-        if [[ "$group_other" != "00" ]]; then
-            log_warn ".env is accessible by group/others (mode ${mode}). Run: chmod 600 .env"
-        fi
+    if [[ "$mode" =~ ^[0-7]{1,4}$ ]] && (( (8#$mode & 077) != 0 )); then
+        log_warn ".env is accessible by group/others (mode ${mode}). Run: chmod 600 .env"
     fi
 }
 
 # Read only the two documented keys. Exported non-empty values take precedence;
 # within .env, the last occurrence wins.
 load_env() {
+    local LC_ALL=C
     local env_gh="${GITHUB_TOKEN:-}"
     local env_cb="${CODEBERG_TOKEN:-}"
-    local file_gh="" file_cb="" line key value trimmed
+    local file_gh="" file_cb="" line key value trimmed first=true
 
     if [[ -L "$ENV_FILE" ]]; then
         log_error "Refusing to read symlinked .env file."
@@ -250,12 +264,16 @@ load_env() {
     if [[ -f "$ENV_FILE" ]]; then
         warn_env_permissions
         while IFS= read -r line || [[ -n "$line" ]]; do
+            if [[ "$first" == true ]]; then
+                line="${line#$'\xef\xbb\xbf'}"
+                first=false
+            fi
             line="${line%$'\r'}"
             [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
             [[ "$line" == *=* ]] || continue
             key="${line%%=*}"
             value="${line#*=}"
-            # Trim leading/trailing horizontal whitespace around key and optional export prefix.
+            # Trim horizontal whitespace around key and optional export prefix.
             trimmed="${key#"${key%%[![:space:]]*}"}"
             trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
             if [[ "$trimmed" == export[[:space:]]* ]]; then
@@ -263,16 +281,29 @@ load_env() {
                 trimmed="${trimmed#"${trimmed%%[![:space:]]*}"}"
             fi
             key="$trimmed"
+            # Trim outer horizontal whitespace around value before quote checks.
             value="${value#"${value%%[![:space:]]*}"}"
-            if (( ${#value} >= 2 )); then
-                case "$value" in
-                    \"*\") value="${value:1:${#value}-2}" ;;
-                    \'*\') value="${value:1:${#value}-2}" ;;
-                esac
-            fi
+            value="${value%"${value##*[![:space:]]}"}"
             case "$key" in
-                GITHUB_TOKEN) file_gh="$value" ;;
-                CODEBERG_TOKEN) file_cb="$value" ;;
+                GITHUB_TOKEN|CODEBERG_TOKEN)
+                    if [[ "$value" == \"* || "$value" == \'* ]]; then
+                        local q="${value:0:1}"
+                        if (( ${#value} < 2 )) || [[ "${value: -1}" != "$q" ]]; then
+                            log_error "Malformed quoted value for ${key} in .env."
+                            exit 1
+                        fi
+                        value="${value:1:${#value}-2}"
+                        if [[ "$value" == *"$q"* ]]; then
+                            log_error "Unexpected quote character inside ${key} in .env."
+                            exit 1
+                        fi
+                    fi
+                    if [[ "$key" == GITHUB_TOKEN ]]; then
+                        file_gh="$value"
+                    else
+                        file_cb="$value"
+                    fi
+                    ;;
             esac
         done < "$ENV_FILE"
     fi
@@ -280,22 +311,55 @@ load_env() {
     GITHUB_TOKEN="${env_gh:-$file_gh}"
     CODEBERG_TOKEN="${env_cb:-$file_cb}"
 
-    local name
+    local name reason
     for name in GITHUB_TOKEN CODEBERG_TOKEN; do
         value="${!name:-}"
-        if [[ -z "$value" || "$value" == *[[:space:]]* || "$value" == *[[:cntrl:]]* || "$value" == *your_*_token_here ]]; then
-            log_error "Set a valid $name in .env or the environment."
+        reason=""
+        if [[ -z "$value" ]]; then
+            reason="is empty or missing"
+        elif [[ "$value" == *your_*_token_here ]]; then
+            reason="still uses a placeholder value"
+        elif [[ "$value" == *[[:space:]]* ]]; then
+            reason="contains whitespace"
+        elif [[ -n "$(printf '%s' "$value" | LC_ALL=C tr -d '\041-\176')" ]]; then
+            reason="contains control or non-ASCII characters"
+        fi
+        if [[ -n "$reason" ]]; then
+            log_error "${name} ${reason}. Run 'bash init.sh' and configure .env or export ${name}."
             exit 1
         fi
     done
     export -n GITHUB_TOKEN CODEBERG_TOKEN
 }
 
+# Normalize an anchored HTTPS URL for the matching service to owner/repo.
+# Rejects non-HTTPS, userinfo, queries, fragments, ports, and foreign hosts.
+normalize_repo_ref() {
+    local raw="$1" service="$2" prefix ref lower
+    if [[ "$service" == GitHub ]]; then
+        prefix="https://github.com/"
+    else
+        prefix="https://codeberg.org/"
+    fi
+    ref="$raw"
+    lower="$(to_lower "$ref")"
+    if [[ "$lower" == "${prefix}"* ]]; then
+        ref="${ref:${#prefix}}"
+        ref="${ref%/}"
+        lower="$(to_lower "$ref")"
+        if [[ "$lower" == *.git ]]; then
+            ref="${ref:0:${#ref}-4}"
+        fi
+    fi
+    printf '%s' "$ref"
+}
+
 validate_repo_path() {
-    local repo="$1" label="$2" owner name
+    local repo="$1" label="$2" owner name lower
     local LC_ALL=C
-    if [[ "$repo" == *.git ]]; then
-        log_error "Invalid $label path '$repo'. Omit the trailing .git suffix."
+    lower="$(to_lower "$repo")"
+    if [[ "$lower" == *.git ]]; then
+        log_error "Invalid $label path '$repo'. Omit the trailing .git suffix (or pass the full https:// URL)."
         return 1
     fi
     if [[ ! "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ||
@@ -314,26 +378,49 @@ validate_repo_path() {
 
 prevalidate_queue() {
     local -a raw_entries=("$@")
-    local entry github_repo codeberg_repo extra key
+    local -a raw_labels=()
+    local count="${#raw_entries[@]}"
+    local idx raw entry label github_repo codeberg_repo arrow extra key
     local seen_targets=$'\n'
     local errors=0
+
+    # Caller sets QUEUE_LABELS in parallel when available.
+    if (( ${#QUEUE_LABELS[@]} == count )); then
+        raw_labels=("${QUEUE_LABELS[@]}")
+    fi
 
     PARSED_SOURCES=()
     PARSED_TARGETS=()
 
-    for entry in "${raw_entries[@]}"; do
+    for idx in "${!raw_entries[@]}"; do
+        raw="${raw_entries[$idx]}"
+        label="${raw_labels[$idx]:-arg $((idx + 1))}"
+        entry="$raw"
+        # Strip inline comments prefixed by whitespace (GitHub/Codeberg names never contain #).
+        if [[ "$entry" =~ ^([^#]*)[[:space:]]+#.*$ ]]; then
+            entry="${BASH_REMATCH[1]}"
+        fi
         github_repo=""
         codeberg_repo=""
+        arrow=""
         extra=""
-        if ! read -r github_repo codeberg_repo extra <<< "$entry"; then
+        if ! IFS=$' \t\n' read -r github_repo codeberg_repo arrow extra <<< "$entry"; then
             github_repo=""
         fi
-        if [[ -z "$github_repo" || -n "$extra" || "$entry" == *$'\n'* ]]; then
-            log_error "Invalid entry '${entry}'. Expected 'owner/repo' or 'source target'."
+        # Allow optional "source -> target" form.
+        if [[ "$codeberg_repo" == "->" && -n "$arrow" ]]; then
+            codeberg_repo="$arrow"
+            arrow="$extra"
+            extra=""
+        fi
+        if [[ -z "$github_repo" || -n "$arrow" || -n "$extra" || "$raw" == *$'\n'* ]]; then
+            log_error "Invalid entry (${label}): '${raw}'. Expected 'owner/repo' or 'source target'."
             errors=$((errors + 1))
             continue
         fi
+        github_repo="$(normalize_repo_ref "$github_repo" GitHub)"
         codeberg_repo="${codeberg_repo:-$github_repo}"
+        codeberg_repo="$(normalize_repo_ref "$codeberg_repo" Codeberg)"
         if ! validate_repo_path "$github_repo" GitHub || \
             ! validate_repo_path "$codeberg_repo" Codeberg; then
             errors=$((errors + 1))
@@ -341,7 +428,7 @@ prevalidate_queue() {
         fi
         key="$(to_lower "$codeberg_repo")"
         if [[ "$seen_targets" == *$'\n'"${key}"$'\n'* ]]; then
-            log_error "Duplicate destination '${codeberg_repo}' in queue."
+            log_error "Duplicate destination '${codeberg_repo}' (${label})."
             errors=$((errors + 1))
             continue
         fi
@@ -362,19 +449,31 @@ prevalidate_queue() {
 
 describe_http_error() {
     local service="$1" code="$2" action="${3:-lookup}"
+    local scopes url
+    if [[ "$service" == GitHub ]]; then
+        scopes="fine-grained read-only Contents+Metadata (or classic public_repo/repo)"
+        url="https://github.com/settings/tokens"
+    else
+        scopes="write:user + write:repository"
+        url="https://codeberg.org/user/settings/applications"
+    fi
     case "$code" in
         301|302|307|308)
-            printf 'Repository may have been renamed or moved (redirects are not followed).' ;;
-        401)
-            printf 'Check that your %s token is valid and not expired.' "$service" ;;
-        403)
-            if [[ "$action" == create ]]; then
-                printf 'Check that your %s token has write:user and write:repository.' "$service"
+            if [[ "$action" == account ]]; then
+                printf 'Unexpected redirect from %s (redirects are not followed).' "$service"
             else
-                printf 'Check token permissions, SSO authorization, or API rate limits.'
+                printf 'Repository may have been renamed or moved (redirects are not followed).'
             fi ;;
+        401)
+            printf 'Check that your %s token is valid and not expired (%s).' "$service" "$url" ;;
+        403)
+            printf 'Check token scopes (%s), SSO authorization, or API rate limits (%s).' "$scopes" "$url" ;;
         404)
-            printf 'Check spelling and whether your %s token can read private repositories.' "$service" ;;
+            if [[ "$action" == account ]]; then
+                printf '%s account endpoint returned 404. Verify the API URL and token.' "$service"
+            else
+                printf 'Check spelling and whether your %s token can read private repositories (%s).' "$service" "$scopes"
+            fi ;;
         409)
             if [[ "$action" == create ]]; then
                 printf 'A repository with this name already exists.'
@@ -421,7 +520,7 @@ api_request() {
 }
 
 metadata() {
-    "$PYTHON" -I "$SCRIPT_DIR/lib/metadata.py" "$@" <<< "$API_BODY"
+    printf '%s' "$API_BODY" | "$PYTHON" -I "$SCRIPT_DIR/lib/metadata.py" "$@"
 }
 
 metadata_arg() {
@@ -433,16 +532,26 @@ compute_basic_auth() {
     printf '%s:%s' "$user" "$token" | "$PYTHON" -I "$SCRIPT_DIR/lib/metadata.py" basic_auth
 }
 
+load_github_login() {
+    api_request "$GITHUB_TOKEN" "https://api.github.com/user" || return 1
+    if [[ "$HTTP_CODE" != 200 ]]; then
+        log_error "GitHub account lookup failed (HTTP $HTTP_CODE). $(describe_http_error GitHub "$HTTP_CODE" account)"
+        return 1
+    fi
+    metadata login
+}
+
 load_codeberg_login() {
     [[ -z "$CODEBERG_LOGIN" ]] || return 0
     api_request "$CODEBERG_TOKEN" "$CODEBERG_API/user" || return 1
     if [[ "$HTTP_CODE" != 200 ]]; then
-        log_error "Codeberg account lookup failed (HTTP $HTTP_CODE). $(describe_http_error Codeberg "$HTTP_CODE")"
+        log_error "Codeberg account lookup failed (HTTP $HTTP_CODE). $(describe_http_error Codeberg "$HTTP_CODE" account)"
         return 1
     fi
-    CODEBERG_LOGIN=$(metadata login "") || return 1
-    if [[ -n "$PYTHON" && -n "$CODEBERG_TOKEN" ]]; then
-        CB_BASIC_AUTH="$(compute_basic_auth "$CODEBERG_LOGIN" "$CODEBERG_TOKEN" 2>/dev/null || true)"
+    CODEBERG_LOGIN=$(metadata login) || return 1
+    if ! CB_BASIC_AUTH="$(compute_basic_auth "$CODEBERG_LOGIN" "$CODEBERG_TOKEN")"; then
+        log_error "Could not initialize Codeberg credential redaction helper."
+        return 1
     fi
 }
 
@@ -455,6 +564,28 @@ check_github_source() {
     metadata source_info "$1"
 }
 
+run_check_mode() {
+    local gh_login ok=true
+    log_step "Checking API tokens"
+    if gh_login="$(load_github_login)"; then
+        log_success "GitHub token valid (authenticated as: ${gh_login})"
+    else
+        ok=false
+    fi
+    if load_codeberg_login; then
+        log_success "Codeberg token valid (authenticated as: ${CODEBERG_LOGIN})"
+    else
+        ok=false
+    fi
+    if [[ "$ok" == true ]]; then
+        printf '\n%bCheck Passed%b - ready to run a dry run (e.g. bash %s --dry-run owner/repo).\n\n' \
+            "${C_GREEN}${C_BOLD}" "$C_RESET" "$SCRIPT_NAME"
+        return 0
+    fi
+    printf '\n'
+    return 1
+}
+
 # ----------------------------------------------------------------------------
 # Git Transport & Safety Helpers
 # ----------------------------------------------------------------------------
@@ -463,16 +594,24 @@ check_github_source() {
 authenticated_git() {
     local host="$1" username="$2" token="$3"
     shift 3
-    # Git's helper shell expands its own arguments and environment.
-    # shellcheck disable=SC2016
-    env -u GIT_TRACE -u GIT_TRACE_CURL -u GIT_TRACE_CURL_NO_DATA \
-        -u GIT_TRACE_PACKET -u GIT_TRACE_PERFORMANCE -u GIT_TRACE_SETUP \
-        -u GIT_CURL_VERBOSE -u GIT_ASKPASS -u SSH_ASKPASS \
-        -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS \
-        GIT_ALLOW_PROTOCOL="${GIT_ALLOW_PROTOCOL:-https}" \
+    (
+        unset GIT_TRACE GIT_TRACE_CURL GIT_TRACE_CURL_NO_DATA \
+            GIT_TRACE_PACKET GIT_TRACE_PERFORMANCE GIT_TRACE_SETUP \
+            GIT_TRACE_REFS GIT_TRACE_FSMONITOR GIT_TRACE_REDACT \
+            GIT_TRACE2 GIT_TRACE2_EVENT GIT_TRACE2_PERF \
+            GIT_TRACE2_BRIEF GIT_TRACE2_CONFIG_PARAMS \
+            GIT_CURL_VERBOSE GIT_ASKPASS SSH_ASKPASS \
+            GIT_SSL_NO_VERIFY GIT_PROXY_COMMAND \
+            GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
+            GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR \
+            GIT_OBJECT_DIRECTORY GIT_INDEX_FILE GIT_ALTERNATE_OBJECT_DIRECTORIES \
+            BASH_ENV ENV
+        # Git's helper shell expands its own arguments and environment.
+        # shellcheck disable=SC2016
+        GIT_ALLOW_PROTOCOL=https \
         GIT_TERMINAL_PROMPT=0 \
         MIRROR_HOST="$host" MIRROR_USER="$username" MIRROR_TOKEN="$token" \
-        git -c core.askPass= -c http.followRedirects=false \
+        exec git -c core.askPass= -c http.followRedirects=false \
             -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
             -c credential.helper= -c credential.helper='!f() {
             test "$1" = get || return 0
@@ -487,6 +626,7 @@ authenticated_git() {
             test "$protocol" = https && test "$host" = "$MIRROR_HOST" || exit 1
             printf "username=%s\npassword=%s\n" "$MIRROR_USER" "$MIRROR_TOKEN"
         }; f' "$@"
+    )
 }
 
 # Keep Git diagnostics useful while filtering accidental credential echoes.
@@ -501,19 +641,27 @@ git_transfer() {
     done
 }
 
+# Deduplicate tree OIDs across branches and tags so LFS checks stay fast.
 check_lfs_warning() {
-    local repo_dir="$1" ref
+    local repo_dir="$1" source="$2" oid ref
+    local seen_trees=$'\n'
     while IFS= read -r ref; do
         [[ -n "$ref" ]] || continue
-        if git -C "$repo_dir" grep -q 'filter=lfs' "$ref" -- ':(glob)**/.gitattributes' 2>/dev/null; then
-            log_warn "Git LFS attributes detected (.gitattributes). LFS objects are NOT transferred by this tool."
+        oid="$(git -C "$repo_dir" rev-parse --verify "${ref}^{tree}" 2>/dev/null || true)"
+        [[ -n "$oid" ]] || continue
+        if [[ "$seen_trees" == *$'\n'"${oid}"$'\n'* ]]; then
+            continue
+        fi
+        seen_trees+="${oid}"$'\n'
+        if git -C "$repo_dir" grep -q 'filter=lfs' "$oid" -- ':(glob)**/.gitattributes' 2>/dev/null; then
+            record_warning "${source}: Git LFS attributes detected (.gitattributes). LFS objects are NOT transferred."
             return 0
         fi
-    done < <(git -C "$repo_dir" for-each-ref --format='%(refname)' refs/heads 2>/dev/null || true)
+    done < <(git -C "$repo_dir" for-each-ref --format='%(refname)' refs/heads refs/tags 2>/dev/null || true)
 }
 
 cleanup_repo() {
-    if [[ -n "$WORK_DIR" && -d "$WORK_DIR" ]]; then
+    if [[ -n "$WORK_DIR" && -d "$WORK_DIR" && ! -L "$WORK_DIR" ]]; then
         chmod -R u+w -- "$WORK_DIR" 2>/dev/null || true
         rm -rf -- "$WORK_DIR" || return 1
     fi
@@ -535,30 +683,39 @@ create_target() {
     local target="$1" private="$2" payload actual
     [[ "$private" == true || "$private" == false ]] || return 1
     payload=$(metadata_arg create_payload "${target#*/}" "$private") || return 1
-    api_request "$CODEBERG_TOKEN" -H 'Content-Type: application/json' \
-        -d "$payload" "$CODEBERG_API/user/repos" || return 1
+    if ! api_request "$CODEBERG_TOKEN" -H 'Content-Type: application/json' \
+        -d "$payload" "$CODEBERG_API/user/repos"; then
+        log_error "Creation outcome for $target may be unknown. Check Codeberg before retrying."
+        return 1
+    fi
     if [[ "$HTTP_CODE" != 201 ]]; then
         log_error "Codeberg creation failed for $target (HTTP $HTTP_CODE). $(describe_http_error Codeberg "$HTTP_CODE" create)"
         return 1
     fi
     CREATED_TARGET=true
-    actual=$(metadata target "$target") || return 1
+    if ! actual=$(metadata target "$target"); then
+        log_error "Codeberg returned HTTP 201 for $target, but response validation failed. Push canceled; inspect Codeberg before retrying (retry requires --allow-existing)."
+        return 1
+    fi
     if [[ "$actual" != "$private" ]]; then
-        log_error "Unexpected visibility after creating $target. Push canceled; inspect the repository before retrying."
+        log_error "Unexpected visibility after creating $target. Push canceled; inspect Codeberg before retrying (retry requires --allow-existing)."
         return 1
     fi
 }
 
 set_default_branch() {
     local target="$1" branch="$2" payload
-    payload=$(metadata_arg branch_payload "$branch") || return 1
+    if ! payload=$(metadata_arg branch_payload "$branch"); then
+        record_warning "${target}: Could not build default branch payload for '$branch'."
+        return 0
+    fi
     if ! api_request "$CODEBERG_TOKEN" -X PATCH -H 'Content-Type: application/json' \
         -d "$payload" "$CODEBERG_API/repos/$target"; then
-        log_warn "Could not update default branch on $target to '$branch'."
+        record_warning "${target}: Could not update default branch to '$branch'."
         return 0
     fi
     if [[ "$HTTP_CODE" != 200 ]]; then
-        log_warn "Could not update default branch on $target to '$branch' (HTTP $HTTP_CODE)."
+        record_warning "${target}: Could not update default branch to '$branch' (HTTP $HTTP_CODE)."
         return 0
     fi
     log_info "Default branch set to '$branch' on $target."
@@ -569,9 +726,10 @@ set_default_branch() {
 # ----------------------------------------------------------------------------
 
 migrate_single_repo() {
-    local source="$1" target="$2" dry_run="$3" allow_existing="$4"
+    local source="$1" target="$2" dry_run="$3" allow_existing="$4" skip_existing="$5"
     local info private src_default_branch owner="${2%%/*}" create=false
-    local tmp_base ref_count=0
+    local recheck_info recheck_private tmp_base ref_count=0
+    local tgt_info tgt_private tgt_empty
     TARGET_DEFAULT_BRANCH=""
     CREATED_TARGET=false
 
@@ -586,16 +744,32 @@ migrate_single_repo() {
     api_request "$CODEBERG_TOKEN" "$CODEBERG_API/repos/$target" || return 1
     case "$HTTP_CODE" in
         200)
+            if [[ "$skip_existing" == true ]]; then
+                tgt_info=$(metadata target_info "$target") || return 1
+                tgt_empty=$(metadata target_empty "$target") || return 1
+                IFS=$'\t' read -r tgt_private _ <<< "$tgt_info"
+                if [[ "$private" == true && "$tgt_private" != true ]]; then
+                    record_warning "${source} -> ${target}: Skipped existing PUBLIC target for a PRIVATE source (not pushed)."
+                elif [[ "$tgt_empty" == true ]]; then
+                    record_warning "${source} -> ${target}: Skipped existing EMPTY target; an earlier push may have failed. Inspect it, then retry this entry with --allow-existing."
+                else
+                    log_info "Skipping existing target $target (private=${tgt_private})."
+                fi
+                SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
+                return 0
+            fi
             check_target_visibility "$target" "$private" || return 1
             log_warn "Updating existing target $target can overwrite or delete branches and tags."
             if [[ "$allow_existing" != true ]]; then
-                log_error "Review the target and pass --allow-existing to authorize updating it."
+                log_error "Target $target already exists. Review it and retry with:"
+                log_error "  bash ${SCRIPT_NAME} --dry-run --allow-existing \"${source} ${target}\""
+                log_error "  (Or use --skip-existing to skip existing destinations.)"
                 return 1
             fi
             ;;
         404)
             if [[ "$(to_lower "$owner")" != "$(to_lower "$CODEBERG_LOGIN")" ]]; then
-                log_error "Can only create repositories under $CODEBERG_LOGIN. Check the target owner."
+                log_error "Can only create repositories under $CODEBERG_LOGIN (got '$owner'). For an organization, create $target on Codeberg first, verify its visibility, and re-run with --allow-existing."
                 return 1
             fi
             create=true
@@ -618,6 +792,8 @@ migrate_single_repo() {
 
     tmp_base="${TMPDIR:-/tmp}"
     tmp_base="${tmp_base%/}"
+    tmp_base="${tmp_base%\\}"
+    tmp_base="${tmp_base:-/}"
     WORK_DIR=$(mktemp -d "${tmp_base}/${TMP_DIR_PREFIX}XXXXXX") || return 1
     if ! git_transfer github.com x-access-token "$GITHUB_TOKEN" \
         clone --mirror "https://github.com/$source.git" "$WORK_DIR/repo.git"; then
@@ -625,16 +801,35 @@ migrate_single_repo() {
         return 1
     fi
 
-    ref_count=$(git -C "$WORK_DIR/repo.git" for-each-ref refs/heads refs/tags | wc -l)
+    if ! ref_count=$(git -C "$WORK_DIR/repo.git" for-each-ref refs/heads refs/tags | wc -l); then
+        log_error "Failed to list refs in cloned repository $source."
+        return 1
+    fi
     ref_count="${ref_count//[[:space:]]/}"
-    [[ "$ref_count" =~ ^[0-9]+$ ]] || ref_count=0
+    [[ "$ref_count" =~ ^[0-9]+$ ]] || {
+        log_error "Unexpected ref count for cloned repository $source."
+        return 1
+    }
 
     if (( ref_count == 0 )) && [[ "$create" == false ]]; then
         log_error "Source $source has no branches or tags. Refusing to prune existing target $target."
         return 1
     fi
     if (( ref_count > 0 )); then
-        check_lfs_warning "$WORK_DIR/repo.git"
+        check_lfs_warning "$WORK_DIR/repo.git" "$source"
+    fi
+
+    # Recheck source privacy after cloning so a public -> private flip cannot leak.
+    if [[ "$private" == false ]]; then
+        if ! recheck_info=$(check_github_source "$source"); then
+            log_error "Cannot recheck GitHub source privacy for $source after cloning. Aborting."
+            return 1
+        fi
+        IFS=$'\t' read -r recheck_private _ <<< "$recheck_info"
+        if [[ "$recheck_private" != false ]]; then
+            log_error "Source $source became private/internal during cloning. Aborting before creating or pushing."
+            return 1
+        fi
     fi
 
     if [[ "$create" == true ]]; then
@@ -650,8 +845,8 @@ migrate_single_repo() {
     fi
 
     if (( ref_count == 0 )) && [[ "$create" == true ]]; then
-        log_info "Source repository has no branches or tags; created empty destination $target (private=$private)."
-        log_success "Migration completed: $source -> $target"
+        record_warning "${source} -> ${target}: Source has no branches or tags; created empty destination."
+        log_success "Migration completed (empty): $source -> $target"
         return 0
     fi
 
@@ -661,7 +856,9 @@ migrate_single_repo() {
         -C "$WORK_DIR/repo.git" push --prune --atomic "https://codeberg.org/$target.git" \
         '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'; then
         if [[ "$CREATED_TARGET" == true ]]; then
-            log_error "Repository $target was created on Codeberg (private=$private), but the push failed. Inspect it before retrying; a retry requires --allow-existing."
+            log_error "Repository $target was created on Codeberg (private=$private), but the push failed."
+            log_error "Inspect $target first, then retry with:"
+            log_error "  bash ${SCRIPT_NAME} --allow-existing \"${source} ${target}\""
         else
             log_error "Codeberg push failed for $target. Check the destination before retrying."
         fi
@@ -673,7 +870,7 @@ migrate_single_repo() {
             set_default_branch "$target" "$src_default_branch"
         fi
     elif [[ "$create" == false && -n "$src_default_branch" && -n "$TARGET_DEFAULT_BRANCH" && "$src_default_branch" != "$TARGET_DEFAULT_BRANCH" ]]; then
-        log_warn "Default branch differs: source='$src_default_branch', target='$TARGET_DEFAULT_BRANCH'. Update it in Codeberg if needed."
+        record_warning "${target}: Default branch differs (source='$src_default_branch', target='$TARGET_DEFAULT_BRANCH'). Update it in Codeberg if needed."
     fi
 
     log_success "Migration completed: $source -> $target"
@@ -686,23 +883,27 @@ migrate_single_repo() {
 main() {
     init_colors
     if (( BASH_VERSINFO[0] < 4 )); then
-        log_error "Bash 4 or newer is required."
+        log_error "Bash 4 or newer is required (found ${BASH_VERSION})."
+        log_error "On macOS, install a newer Bash with: brew install bash"
         exit 1
     fi
-    local dry_run=false allow_existing=false
+    local dry_run=false allow_existing=false skip_existing=false check_only=false
     trap cleanup_repo EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     local batch_file=""
     local -a repo_queue=()
+    QUEUE_LABELS=()
 
     # Parse arguments
     while [[ $# -gt 0 ]]; do
         case "$1" in
             -h|--help)        usage ;;
             -v|--version)     version ;;
+            --check)          check_only=true; shift ;;
             --dry-run)        dry_run=true; shift ;;
             --allow-existing) allow_existing=true; shift ;;
+            --skip-existing)  skip_existing=true; shift ;;
             --file)
                 if [[ -n "$batch_file" ]]; then
                     log_error "Specify --file only once."
@@ -719,6 +920,7 @@ main() {
                 shift
                 while [[ $# -gt 0 ]]; do
                     repo_queue+=("$1")
+                    QUEUE_LABELS+=("arg ${#repo_queue[@]}")
                     shift
                 done
                 ;;
@@ -729,23 +931,50 @@ main() {
                 ;;
             *)
                 repo_queue+=("$1")
+                QUEUE_LABELS+=("arg ${#repo_queue[@]}")
                 shift
                 ;;
         esac
     done
 
-    # Load repos from batch file if provided
+    if [[ "$allow_existing" == true && "$skip_existing" == true ]]; then
+        log_error "Cannot combine --allow-existing and --skip-existing."
+        exit 1
+    fi
+
+    if [[ "$check_only" == true ]]; then
+        if [[ -n "$batch_file" || ${#repo_queue[@]} -gt 0 ]]; then
+            log_error "Do not combine --check with repositories or --file."
+            exit 1
+        fi
+        printf '\n%bGitHub to Codeberg Migration Tool v%s%b\n' "$C_BOLD" "$VERSION" "$C_RESET"
+        validate_dependencies
+        load_env
+        if ! GH_BASIC_AUTH="$(compute_basic_auth x-access-token "$GITHUB_TOKEN")"; then
+            log_error "Could not initialize GitHub credential redaction helper."
+            exit 1
+        fi
+        run_check_mode
+        return $?
+    fi
+
+    # Load repos from batch file if provided (allow regular files or FIFOs/process substitutions).
     if [[ -n "$batch_file" ]]; then
-        if [[ ! -f "$batch_file" || ! -r "$batch_file" ]]; then
+        if [[ ! -r "$batch_file" || -d "$batch_file" ]]; then
             log_error "Batch file not found or unreadable: ${batch_file}"
             exit 1
         fi
         log_info "Reading batch file: ${batch_file}"
-        local line
+        local line line_no=0
         while IFS= read -r line || [[ -n "$line" ]]; do
+            line_no=$((line_no + 1))
+            if (( line_no == 1 )); then
+                line="${line#$'\xef\xbb\xbf'}"
+            fi
             line="${line%$'\r'}"
             [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
             repo_queue+=("$line")
+            QUEUE_LABELS+=("${batch_file}:${line_no}")
         done < "$batch_file"
     fi
 
@@ -761,42 +990,53 @@ main() {
     printf '  Repositories: %s\n' "$TOTAL_COUNT"
     [[ "$dry_run" == true ]] && printf '  Mode:         DRY RUN (no changes will be made)\n'
     [[ "$allow_existing" == true ]] && printf '  Existing:     ALLOWED (branches/tags may be overwritten or pruned)\n'
+    [[ "$skip_existing" == true ]] && printf '  Existing:     SKIP\n'
 
     # Fail fast on malformed entries or duplicate targets before any API calls.
     prevalidate_queue "${repo_queue[@]}" || exit 1
     validate_dependencies
     load_env
-    GH_BASIC_AUTH="$(compute_basic_auth x-access-token "$GITHUB_TOKEN" 2>/dev/null || true)"
+    if ! GH_BASIC_AUTH="$(compute_basic_auth x-access-token "$GITHUB_TOKEN")"; then
+        log_error "Could not initialize GitHub credential redaction helper."
+        exit 1
+    fi
 
-    local idx current=0 github_repo codeberg_repo result
-    local -a failed_repos=()
+    local idx current=0 github_repo codeberg_repo result prev_skipped
+    local -a failed_entries=()
 
     for idx in "${!PARSED_SOURCES[@]}"; do
         current=$((idx + 1))
         github_repo="${PARSED_SOURCES[$idx]}"
         codeberg_repo="${PARSED_TARGETS[$idx]}"
         result=0
+        prev_skipped=$SKIPPED_COUNT
 
         log_progress "$current" "$TOTAL_COUNT" "$github_repo" "$codeberg_repo"
-        migrate_single_repo "$github_repo" "$codeberg_repo" "$dry_run" "$allow_existing" || result=1
+        migrate_single_repo "$github_repo" "$codeberg_repo" "$dry_run" "$allow_existing" "$skip_existing" || result=1
         if ! cleanup_repo; then
             log_warn "Could not remove temporary directory: ${WORK_DIR}"
             WORK_DIR=""
         fi
 
         if [[ $result -eq 0 ]]; then
-            SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
+            if (( SKIPPED_COUNT == prev_skipped )); then
+                SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
+            fi
         else
             FAIL_COUNT=$((FAIL_COUNT + 1))
             if [[ "$github_repo" != "$codeberg_repo" ]]; then
-                failed_repos+=("${github_repo} -> ${codeberg_repo}")
+                failed_entries+=("${github_repo} ${codeberg_repo}")
             else
-                failed_repos+=("$github_repo")
+                failed_entries+=("$github_repo")
+            fi
+            local fail_label="$github_repo"
+            if [[ "$github_repo" != "$codeberg_repo" ]]; then
+                fail_label="${github_repo} -> ${codeberg_repo}"
             fi
             if (( current < TOTAL_COUNT )); then
-                log_error "Failed: ${github_repo} - continuing with next entry."
+                log_error "Failed: ${fail_label} - continuing with next entry."
             else
-                log_error "Failed: ${github_repo}"
+                log_error "Failed: ${fail_label}"
             fi
         fi
     done
@@ -811,6 +1051,7 @@ main() {
         printf '  Total:        %s\n' "$TOTAL_COUNT"
         printf '  Would create: %s\n' "$DRY_CREATE_COUNT"
         printf '  Would update: %s\n' "$DRY_MIRROR_COUNT"
+        (( SKIPPED_COUNT > 0 )) && printf '  Would skip:   %s\n' "$SKIPPED_COUNT"
         printf '  Failed:       %s\n' "$FAIL_COUNT"
     else
         if [[ $FAIL_COUNT -eq 0 ]]; then
@@ -820,14 +1061,23 @@ main() {
         fi
         printf '  Total:   %s\n' "$TOTAL_COUNT"
         printf '  Success: %s\n' "$SUCCESS_COUNT"
+        (( SKIPPED_COUNT > 0 )) && printf '  Skipped: %s\n' "$SKIPPED_COUNT"
         printf '  Failed:  %s\n' "$FAIL_COUNT"
     fi
 
-    if [[ ${#failed_repos[@]} -gt 0 ]]; then
-        printf '\n  Failed entries:\n'
+    if [[ ${#WARNINGS_SUMMARY[@]} -gt 0 ]]; then
+        printf '\n  Warnings (%s):\n' "${#WARNINGS_SUMMARY[@]}" >&2
+        local w
+        for w in "${WARNINGS_SUMMARY[@]}"; do
+            printf '    - %s\n' "$w" >&2
+        done
+    fi
+
+    if [[ ${#failed_entries[@]} -gt 0 ]]; then
+        printf '\n  Failed entries (paste into a retry batch file):\n' >&2
         local fr
-        for fr in "${failed_repos[@]}"; do
-            printf '    - %s\n' "$fr"
+        for fr in "${failed_entries[@]}"; do
+            printf '    %s\n' "$fr" >&2
         done
         printf '\n'
         return 1

@@ -48,11 +48,14 @@ def _validate_branch(branch):
         or ".." in branch
         or "@{" in branch
         or "//" in branch
-        or branch.startswith(("/", "."))
-        or branch.endswith(("/", ".", ".lock"))
+        or branch.startswith("/")
+        or branch.endswith("/")
         or branch == "@"
     ):
         return ""
+    for segment in branch.split("/"):
+        if not segment or segment.startswith(".") or segment.endswith(".lock"):
+            return ""
     return branch
 
 
@@ -71,6 +74,9 @@ def _extract_repo(data, field, expected):
         if visibility not in ("private", "public", "internal"):
             raise ValueError("invalid visibility")
         private = private or visibility != "public"
+    # Targets use only the repository's own flag. Forgejo sets "internal" on a
+    # non-private repository whose owner profile is private; it becomes public
+    # as soon as the owner changes that profile setting.
     private_str = "true" if private else "false"
     if field in ("source_info", "target_info"):
         branch = _validate_branch(data.get("default_branch", ""))
@@ -83,6 +89,9 @@ def extract(data, field, expected=""):
         return _validate_login(data["login"])
     if field in ("source", "target", "source_info", "target_info"):
         return _extract_repo(data, field, expected)
+    if field == "target_empty":
+        _extract_repo(data, "target", expected)
+        return "true" if data.get("empty") is True else "false"
     raise ValueError("unknown field")
 
 
@@ -125,10 +134,10 @@ def main(argv, stdin_bytes=None):
             raise ValueError("unexpected arguments")
         return base64.b64encode(stdin_bytes).decode("ascii")
     if mode == "login":
-        if len(argv) not in (1, 2):
+        if len(argv) != 1:
             raise ValueError("unexpected arguments")
         return extract(_parse_json(stdin_bytes), "login", "")
-    if mode in ("source", "target", "source_info", "target_info"):
+    if mode in ("source", "target", "source_info", "target_info", "target_empty"):
         if len(argv) != 2:
             raise ValueError("expected repository name")
         return extract(_parse_json(stdin_bytes), mode, argv[1])
