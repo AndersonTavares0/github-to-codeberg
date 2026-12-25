@@ -21,6 +21,5 @@ Python 3.6+ (standard library only) is a runtime dependency for strict JSON vali
 
 ## Status and follow-up
 
-- **Completed on GitHub:** Private Vulnerability Reporting enabled and verified; `SECURITY.md` and `.github/ISSUE_TEMPLATE/config.yml` updated accordingly. Secret scanning and push protection are enabled.
-- **Pending after CI push:** Update the `main` branch ruleset to target the default branch, block deletions/force pushes, require PRs, and require the `offline` status check.
-- **Requires user credentials:** Before tagging/releasing, run an authenticated smoke test against a disposable private GitHub source and Codeberg destination. Confirm visibility preservation, branches/tags, `default_branch`, and `--atomic` push behavior on the live Codeberg server. Handle Git LFS objects separately.
+- **Completed on GitHub:** Private Vulnerability Reporting enabled and verified; `SECURITY.md` and `.github/ISSUE_TEMPLATE/config.yml` updated accordingly. Secret scanning and push protection are enabled. The `main` ruleset blocks deletions and force pushes, requires PRs, and requires the `offline` status check; administrators and some installed apps can bypass it.
+- **Requires user credentials:** Before tagging/releasing, run an authenticated smoke test against a disposable private GitHub source and Codeberg destination. Confirm the token scopes, visibility preservation, branches/tags, `default_branch`, and `--atomic` push behavior on the live Codeberg server. Handle Git LFS objects separately.

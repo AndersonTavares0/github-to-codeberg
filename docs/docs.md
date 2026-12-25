@@ -23,7 +23,7 @@ Run `bash init.sh` from the checkout. It refuses symlinked `.env` files, copies 
    - Dry runs stop here and summarize would-create, would-update, and failed counts.
 4. **Mirror clone and safety checks.** Clone into a temporary directory under `${TMPDIR:-/tmp}`. Count refs in `refs/heads` and `refs/tags`. If empty and the destination exists, refuse to prune it. Scan branch `.gitattributes` files for `filter=lfs` and log a warning if found.
 5. **Create or recheck target.**
-   - New target: build JSON via `lib/metadata.py create_payload`, call `POST /api/v1/user/repos`, record creation immediately so push-failure messages warn about retrying with `--allow-existing`, and verify returned identity and privacy.
+   - New target: build JSON via `lib/metadata.py create_payload`, call `POST /api/v1/user/repos` (the token needs `write:user` and `write:repository`), record creation immediately so push-failure messages warn about retrying with `--allow-existing`, and verify returned identity and privacy.
    - Existing target: re-fetch visibility and identity after cloning.
 6. **Atomic explicit push.** For non-empty sources, run:
    ```bash
@@ -52,7 +52,9 @@ Because API checks and Git pushes are separate operations, avoid changing reposi
 Run from the repository root:
 
 ```bash
-bash -n init.sh migrate.sh tests/run.sh
+bash -n init.sh
+bash -n migrate.sh
+bash -n tests/run.sh
 python3 -I -m py_compile lib/metadata.py tests/test_metadata.py
 shellcheck -x -S warning init.sh migrate.sh tests/run.sh
 bash tests/run.sh

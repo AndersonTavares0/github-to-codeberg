@@ -80,8 +80,8 @@ if [[ "$url" == *api.github.com/repos/* ]]; then
   fi
 elif [[ "$url" == *api/v1/user/repos ]]; then
   printf 'POST %s\n' "$payload" >> "$MOCK_EVENTS"
-  if [[ "${MOCK_CREATE_422:-}" == yes ]]; then
-    code=422; body='{"message":"SECRET_BODY_LEAK"}'
+  if [[ -n "${MOCK_CREATE_CODE:-}" ]]; then
+    code="$MOCK_CREATE_CODE"; body='{"message":"SECRET_BODY_LEAK"}'
   else
     priv="$("$PYTHON_BIN" -I -c 'import json,sys; print("true" if json.loads(sys.argv[1])["private"] else "false")' "$payload")"
     name="$("$PYTHON_BIN" -I -c 'import json,sys; print(json.loads(sys.argv[1])["name"])' "$payload")"
@@ -285,9 +285,13 @@ for pair in 'status301:renamed or moved' 'status401:expired' 'status403:permissi
   if out="$(run "owner/${slug}" 2>&1)"; then fail "accepted $slug"; fi
   [[ "$out" == *"$hint"* && "$out" != *SECRET_BODY_LEAK* ]] || fail "bad hint or body leak for $slug"
 done
-reset_case
-if out="$(MOCK_CREATE_422=yes run 'owner/repo owner/missing' 2>&1)"; then fail 'accepted 422 create'; fi
-[[ "$out" == *'already exist'* && "$out" != *SECRET_BODY_LEAK* ]] || fail 'bad 422 create hint'
+for pair in '403:write:user and write:repository' '409:already exists' '413:quota' '422:invalid or reserved'; do
+  code="${pair%%:*}"
+  hint="${pair#*:}"
+  reset_case
+  if out="$(MOCK_CREATE_CODE="$code" run 'owner/repo owner/missing' 2>&1)"; then fail "accepted $code create"; fi
+  [[ "$out" == *"$hint"* && "$out" != *SECRET_BODY_LEAK* ]] || fail "bad $code create hint"
+done
 pass 'HTTP status hints are actionable and never print untrusted response bodies'
 
 # 13. Missing credentials & .env parser edge cases
