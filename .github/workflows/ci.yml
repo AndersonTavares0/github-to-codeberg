@@ -1,0 +1,32 @@
+name: Migration checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check Bash syntax
+        run: |
+          bash -n init.sh
+          bash -n migrate.sh
+          bash -n tests/run.sh
+      - name: Check Python syntax
+        run: python3 -I -m py_compile lib/metadata.py tests/test_metadata.py
+      - name: Run ShellCheck
+        run: shellcheck -x -S warning init.sh migrate.sh tests/run.sh
+      - name: Test migration offline
+        run: bash tests/run.sh

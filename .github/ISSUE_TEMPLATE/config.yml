@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability privately
+    url: https://github.com/AndersonTavares0/github-to-codeberg/security/advisories/new
+    about: Do not disclose vulnerabilities, tokens, or private repository details in public issues.
