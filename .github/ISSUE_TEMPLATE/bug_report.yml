@@ -27,7 +27,7 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Bash, Git, curl, and operating system versions.
+      description: Bash, Git, curl, Python, and operating system versions.
     validations:
       required: true
   - type: textarea

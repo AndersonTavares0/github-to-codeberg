@@ -368,12 +368,24 @@ describe_http_error() {
         401)
             printf 'Check that your %s token is valid and not expired.' "$service" ;;
         403)
-            printf 'Check token permissions, SSO authorization, or API rate limits.' ;;
+            if [[ "$action" == create ]]; then
+                printf 'Check that your %s token has write:user and write:repository.' "$service"
+            else
+                printf 'Check token permissions, SSO authorization, or API rate limits.'
+            fi ;;
         404)
             printf 'Check spelling and whether your %s token can read private repositories.' "$service" ;;
+        409)
+            if [[ "$action" == create ]]; then
+                printf 'A repository with this name already exists.'
+            else
+                printf 'The request conflicts with the current repository state.'
+            fi ;;
+        413)
+            printf '%s refused the request because a size or quota limit was exceeded.' "$service" ;;
         422)
             if [[ "$action" == create ]]; then
-                printf 'Repository name may already exist, be reserved, or hit an account limit.'
+                printf 'Repository name may be invalid or reserved.'
             else
                 printf 'The provider rejected the request parameters.'
             fi ;;
