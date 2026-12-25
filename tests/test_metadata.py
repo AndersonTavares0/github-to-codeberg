@@ -55,17 +55,19 @@ class TestMetadataExtract(unittest.TestCase):
                         "owner/repo",
                     )
 
-    def test_target_internal_boolean(self):
-        self.assertEqual(
-            metadata.extract({"full_name": "owner/repo", "private": False, "internal": True}, "target", "owner/repo"),
-            "true",
-        )
-        self.assertEqual(
-            metadata.extract({"full_name": "owner/repo", "private": False, "internal": False}, "target", "owner/repo"),
-            "false",
-        )
+    def test_target_internal_is_not_private(self):
+        repo = {"full_name": "owner/repo", "private": False, "internal": True}
+        self.assertEqual(metadata.extract(repo, "target", "owner/repo"), "false")
+        repo["private"] = True
+        self.assertEqual(metadata.extract(repo, "target", "owner/repo"), "true")
+
+    def test_target_empty(self):
+        for value, expected in ((True, "true"), (False, "false"), (None, "false")):
+            with self.subTest(value=value):
+                repo = {"full_name": "owner/repo", "private": False, "empty": value}
+                self.assertEqual(metadata.extract(repo, "target_empty", "owner/repo"), expected)
         with self.assertRaises(ValueError):
-            metadata.extract({"full_name": "owner/repo", "private": False, "internal": "true"}, "target", "owner/repo")
+            metadata.extract({"full_name": "owner/other", "private": False}, "target_empty", "owner/repo")
 
     def test_strict_private_boolean(self):
         for bad in (1, 0, "true", "false", None):

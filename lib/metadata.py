@@ -74,12 +74,9 @@ def _extract_repo(data, field, expected):
         if visibility not in ("private", "public", "internal"):
             raise ValueError("invalid visibility")
         private = private or visibility != "public"
-    else:
-        # Forgejo/Codeberg may expose internal repositories via a boolean field.
-        internal = data.get("internal", False)
-        if type(internal) is not bool:
-            raise ValueError("internal must be a boolean")
-        private = private or internal
+    # Targets use only the repository's own flag. Forgejo sets "internal" on a
+    # non-private repository whose owner profile is private; it becomes public
+    # as soon as the owner changes that profile setting.
     private_str = "true" if private else "false"
     if field in ("source_info", "target_info"):
         branch = _validate_branch(data.get("default_branch", ""))
@@ -92,6 +89,9 @@ def extract(data, field, expected=""):
         return _validate_login(data["login"])
     if field in ("source", "target", "source_info", "target_info"):
         return _extract_repo(data, field, expected)
+    if field == "target_empty":
+        _extract_repo(data, "target", expected)
+        return "true" if data.get("empty") is True else "false"
     raise ValueError("unknown field")
 
 
@@ -137,7 +137,7 @@ def main(argv, stdin_bytes=None):
         if len(argv) != 1:
             raise ValueError("unexpected arguments")
         return extract(_parse_json(stdin_bytes), "login", "")
-    if mode in ("source", "target", "source_info", "target_info"):
+    if mode in ("source", "target", "source_info", "target_info", "target_empty"):
         if len(argv) != 2:
             raise ValueError("expected repository name")
         return extract(_parse_json(stdin_bytes), mode, argv[1])

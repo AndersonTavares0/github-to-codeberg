@@ -150,7 +150,8 @@ Arguments:
 Options:
   -h, --help           Show this help message
   -v, --version        Show version
-  --check              Verify dependencies and both API tokens (no repo needed)
+  --check              Verify dependencies and that both API tokens are accepted
+                       (no repo needed; does not test token scopes)
   --dry-run            Check both APIs without cloning, creating or pushing
   --allow-existing     Allow overwriting and pruning refs on existing targets
   --skip-existing      Skip destinations that already exist on Codeberg
@@ -417,8 +418,8 @@ prevalidate_queue() {
             errors=$((errors + 1))
             continue
         fi
-        codeberg_repo="${codeberg_repo:-$github_repo}"
         github_repo="$(normalize_repo_ref "$github_repo" GitHub)"
+        codeberg_repo="${codeberg_repo:-$github_repo}"
         codeberg_repo="$(normalize_repo_ref "$codeberg_repo" Codeberg)"
         if ! validate_repo_path "$github_repo" GitHub || \
             ! validate_repo_path "$codeberg_repo" Codeberg; then
@@ -728,7 +729,7 @@ migrate_single_repo() {
     local source="$1" target="$2" dry_run="$3" allow_existing="$4" skip_existing="$5"
     local info private src_default_branch owner="${2%%/*}" create=false
     local recheck_info recheck_private tmp_base ref_count=0
-    local tgt_info tgt_private
+    local tgt_info tgt_private tgt_empty
     TARGET_DEFAULT_BRANCH=""
     CREATED_TARGET=false
 
@@ -745,9 +746,12 @@ migrate_single_repo() {
         200)
             if [[ "$skip_existing" == true ]]; then
                 tgt_info=$(metadata target_info "$target") || return 1
+                tgt_empty=$(metadata target_empty "$target") || return 1
                 IFS=$'\t' read -r tgt_private _ <<< "$tgt_info"
                 if [[ "$private" == true && "$tgt_private" != true ]]; then
                     record_warning "${source} -> ${target}: Skipped existing PUBLIC target for a PRIVATE source (not pushed)."
+                elif [[ "$tgt_empty" == true ]]; then
+                    record_warning "${source} -> ${target}: Skipped existing EMPTY target; an earlier push may have failed. Inspect it, then retry this entry with --allow-existing."
                 else
                     log_info "Skipping existing target $target (private=${tgt_private})."
                 fi

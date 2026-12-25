@@ -11,15 +11,15 @@ Run `bash init.sh` from the checkout. It refuses symlinked `.env` or `migrate.sh
 ## Processing one entry
 
 1. **Offline pre-validation.** Parse the entire queue (supporting anchored `https://github.com/` and `https://codeberg.org/` URLs with optional `.git` or trailing `/`, optional `->`, and whitespace-prefixed inline `#` comments) before making API calls, reporting batch file line numbers on errors. Reject empty entries, extra tokens, duplicate normalized destinations, trailing bare `.git` suffixes, leading `-`, `..` substrings, `.`/`..` components, foreign/non-HTTPS URLs, and non-ASCII/special characters.
-2. **Source and account lookups.** Run `bash migrate.sh --check` anytime to verify both tokens without specifying a repo. During migration, read GitHub repository metadata and cache the Codeberg `/api/v1/user` login for the batch. `lib/metadata.py` parses JSON with duplicate-key rejection and checks:
+2. **Source and account lookups.** Run `bash migrate.sh --check` anytime to confirm that both tokens are accepted without specifying a repo; it does not test their scopes. During migration, read GitHub repository metadata and cache the Codeberg `/api/v1/user` login for the batch. `lib/metadata.py` parses JSON with duplicate-key rejection and checks:
    - `login`: ASCII `[A-Za-z0-9._-]+`, not `.`/`..`, no leading `-`.
    - `full_name`: ASCII case-insensitive match against the requested `owner/repo`.
    - `private`: strict top-level JSON boolean.
    - `visibility` (source): must be `private`, `public`, or `internal`; anything other than `public` is treated as private.
-   - `internal` (target): optional strict boolean; `true` treats the target as private.
+   - `private` alone decides target privacy. Forgejo also reports `internal` for a non-private repository whose owner profile is private; such a target is still refused for a private source.
    - `default_branch`: validated safe Git ref name per path segment (no leading `.` or trailing `.lock`, or empty if absent/invalid).
 3. **Target preflight.** Query the [Codeberg API](https://codeberg.org/api/swagger) for the destination:
-   - On `200`: with `--skip-existing`, skip without cloning (recording a warning if source is private and target is public). Otherwise validate identity and visibility, refuse private-to-public pushes, and require `--allow-existing`.
+   - On `200`: with `--skip-existing`, skip without cloning (recording a warning if the source is private and the target is public, or if the target is empty). Otherwise validate identity and visibility, refuse private-to-public pushes, and require `--allow-existing`.
    - On `404`: confirm the target owner matches the authenticated login (case-insensitive ASCII).
    - Dry runs stop here and summarize would-create, would-update, and failed counts.
 4. **Mirror clone and safety checks.** Clone into a temporary directory under `${TMPDIR:-/tmp}`. Verify `git for-each-ref` exits cleanly when counting `refs/heads` and `refs/tags`. If empty and the destination exists, refuse to prune it. Deduplicate tree OIDs across branches and tags and scan `.gitattributes` for `filter=lfs` (recording a warning if found).

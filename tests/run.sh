@@ -139,6 +139,8 @@ elif [[ "$url" == *api/v1/repos/* ]]; then
         body='{"full_name":"owner/changing","private":false,"default_branch":"main"}'
       fi
     fi
+    [[ "$url" == *halfdone ]] && code=200 && body='{"full_name":"owner/halfdone","private":false,"empty":true,"default_branch":"main"}'
+    [[ "$url" == *ownerhidden ]] && code=200 && body='{"full_name":"owner/ownerhidden","private":false,"internal":true,"default_branch":"main"}'
     [[ "$url" == *existing* ]] && code=200 && body='{"full_name":"owner/existing","private":false,"default_branch":"main"}'
   fi
 else
@@ -254,6 +256,9 @@ printf 'https://github.com/owner/repo.git -> https://codeberg.org/owner/target/ 
 out="$(run --dry-run --file "$SANDBOX/batch_url" 2>&1)" || fail 'URL/arrow/inline-comment dry run failed'
 grep -q 'api.github.com/repos/owner/repo' "$MOCK_EVENTS" || fail 'source URL not normalized'
 grep -q 'api/v1/repos/owner/target' "$MOCK_EVENTS" || fail 'target URL not normalized'
+reset_case
+out="$(run --dry-run https://github.com/owner/repo.git 2>&1)" || fail 'single source URL dry run failed'
+grep -q 'api/v1/repos/owner/repo' "$MOCK_EVENTS" || fail 'single source URL did not default the target path'
 for bad_url in 'http://github.com/owner/repo' 'https://user:pass@github.com/owner/repo' \
   'https://github.com/owner/repo?x=1' 'https://github.com.evil.invalid/owner/repo' \
   'https://codeberg.org/owner/repo'; do
@@ -280,7 +285,18 @@ reset_case
 out="$(run --skip-existing 'owner/private owner/existing' 2>&1)" || fail '--skip-existing failed'
 ! grep -Eq 'clone --mirror|push --prune' "$MOCK_EVENTS" || fail 'Git ran for skipped repo'
 [[ "$out" == *'Skipped: 1'* && "$out" == *'Warnings (1)'* && "$out" == *'PUBLIC target'* ]] || fail 'skip summary/warning missing'
-pass '--skip-existing skips existing targets and warns on private/public mismatch'
+reset_case
+out="$(run --skip-existing 'owner/repo owner/halfdone' 2>&1)" || fail '--skip-existing failed on empty target'
+! grep -Eq 'clone --mirror|push --prune' "$MOCK_EVENTS" || fail 'Git ran for skipped empty target'
+[[ "$out" == *'EMPTY target'* && "$out" == *'Warnings (1)'* ]] || fail 'missing empty target warning'
+pass '--skip-existing skips existing targets and warns on private/public mismatch and empty targets'
+
+reset_case
+if out="$(run --allow-existing 'owner/private owner/ownerhidden' 2>&1)"; then
+  fail 'private source accepted for a non-private target of a hidden owner'
+fi
+! grep -Eq 'clone --mirror|push --prune' "$MOCK_EVENTS" || fail 'Git ran for a non-private target'
+pass 'a hidden owner profile does not make a target private'
 
 # 7. Existing destination & --allow-existing + unconditional GIT_ALLOW_PROTOCOL=https
 reset_case

@@ -5,8 +5,8 @@ All notable changes to this project are documented in this file.
 ## [Unreleased]
 
 ### Usability & DX
-- Added `--check` to verify both API tokens and print authenticated logins without needing a repository argument.
-- Added `--skip-existing` (mutually exclusive with `--allow-existing`) to skip existing destinations safely when re-running partially failed batches, warning if a private source skips a public target.
+- Added `--check` to confirm that both API tokens are accepted (scopes are not tested) and print authenticated logins without needing a repository argument.
+- Added `--skip-existing` (mutually exclusive with `--allow-existing`) to skip existing destinations safely when re-running partially failed batches, warning if a private source skips a public target or the skipped target is empty.
 - Accepted anchored HTTPS repository URLs (`https://github.com/owner/repo[.git]` and `https://codeberg.org/owner/repo[.git]`), optional `->` arrow syntax, and whitespace-prefixed inline `#` comments in batch files, with line numbers in validation errors.
 - Added `repos.txt.example`, end-of-run `Warnings:` roll-up, pasteable `source target` failed entries on stderr, exact retry commands on errors, token scopes/URLs in HTTP errors, and macOS `brew install bash` hints.
 
@@ -16,7 +16,7 @@ All notable changes to this project are documented in this file.
 - Fixed `git for-each-ref` failures being masked as empty repositories under disabled `errexit`.
 - Fixed `load_env()` trailing whitespace trimming, UTF-8 BOM handling, embedded/malformed quote rejection, non-ASCII rejection, and specific error reasons.
 - Preserved HTTP `201` warning when post-create response validation fails, failed loudly if `compute_basic_auth` fails, piped `API_BODY` instead of `<<<`, and added symlink guards in `cleanup_repo()` and noclobber creation in `init.sh`.
-- Extended LFS `.gitattributes` detection to deduplicated tree OIDs across both `refs/heads` and `refs/tags`, checked `internal` boolean on Codeberg targets, and validated each branch path segment in `lib/metadata.py`.
+- Extended LFS `.gitattributes` detection to deduplicated tree OIDs across both `refs/heads` and `refs/tags`, and validated each branch path segment in `lib/metadata.py`.
 - Fixed `init.sh` `version_ge` base-10/empty-minor arithmetic and avoided widening stricter existing `.env` permissions (e.g., `0400`).
 
 ### Fixed

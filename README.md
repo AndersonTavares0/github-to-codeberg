@@ -32,7 +32,7 @@ bash migrate.sh --dry-run "octocat/Hello-World myuser/hello-world"
 bash migrate.sh "octocat/Hello-World myuser/hello-world"
 ```
 
-You can also pass anchored HTTPS repository URLs (`https://github.com/owner/repo[.git]` for source and `https://codeberg.org/owner/repo[.git]` for target). `--check` verifies both tokens without needing a repository name. `--dry-run` validates the queue and checks both APIs without cloning, creating, or pushing; it requires both tokens and cannot prove that a push will succeed.
+You can also pass anchored HTTPS repository URLs (`https://github.com/owner/repo[.git]` for source and `https://codeberg.org/owner/repo[.git]` for target). `--check` confirms that both tokens are accepted, without needing a repository name; it does not test their scopes. `--dry-run` validates the queue and checks both APIs without cloning, creating, or pushing; it requires both tokens and cannot prove that a push will succeed.
 
 ## Choose a destination
 
@@ -66,7 +66,7 @@ bash migrate.sh --dry-run --file repos.txt
 bash migrate.sh --skip-existing --file repos.txt
 ```
 
-Syntax and duplicate destinations (with batch line numbers) are checked before any API call. During migration, a failed entry does not stop the queue, warnings are summarized at the end, failed entries are printed to stderr in pasteable `source target` format, and the command exits with status `1` if any entry fails. Use `--skip-existing` when re-running a partially failed batch without risking updates to already-migrated targets. If creation succeeded before a push failure, inspect the remote first — retrying now targets an existing repository and requires `--allow-existing`.
+Syntax and duplicate destinations (with batch line numbers) are checked before any API call. During migration, a failed entry does not stop the queue, warnings are summarized at the end, failed entries are printed to stderr in pasteable `source target` format, and the command exits with status `1` if any entry fails. Use `--skip-existing` when re-running a partially failed batch without risking updates to already-migrated targets. It also skips a repository that was created but never received its push, and warns when that target is empty. If creation succeeded before a push failure, inspect the remote first — retrying now targets an existing repository and requires `--allow-existing`.
 
 ## Troubleshooting
 
