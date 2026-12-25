@@ -19,6 +19,11 @@ All notable changes to this project are documented in this file.
 - Extended LFS `.gitattributes` detection to deduplicated tree OIDs across both `refs/heads` and `refs/tags`, checked `internal` boolean on Codeberg targets, and validated each branch path segment in `lib/metadata.py`.
 - Fixed `init.sh` `version_ge` base-10/empty-minor arithmetic and avoided widening stricter existing `.env` permissions (e.g., `0400`).
 
+### Fixed
+- Corrected the documented Codeberg token scopes: creating a repository needs `write:user` and `write:repository`, not `read:user`.
+- Matched creation error hints to the Codeberg API: `409` means the name already exists, `413` means a quota was exceeded, `422` means an invalid or reserved name, and `403` names the required scopes.
+- Ran `bash -n` once per file in the contributor instructions; with several arguments it checks only the first.
+
 ## [2.0.0] - 2026-12-24
 
 ### Security

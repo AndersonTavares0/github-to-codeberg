@@ -19,7 +19,9 @@ Do not put real access tokens in source files, examples, issue reports, or pull 
 Keep changes focused and compatible with Bash 4 or later (and avoid Bash 4+ syntax outside runtime-guarded code so Bash 3.2 prints the version message cleanly). Preserve existing command-line behavior unless the change documents an intentional update. Run the same checks as CI before opening a pull request.
 
 ```bash
-bash -n init.sh migrate.sh tests/run.sh
+bash -n init.sh
+bash -n migrate.sh
+bash -n tests/run.sh
 python3 -I -m py_compile lib/metadata.py tests/test_metadata.py
 shellcheck -x -S warning init.sh migrate.sh tests/run.sh
 bash tests/run.sh

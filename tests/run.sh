@@ -113,8 +113,8 @@ elif [[ "$url" == *api.github.com/repos/* ]]; then
   fi
 elif [[ "$url" == *api/v1/user/repos ]]; then
   printf 'POST %s\n' "$payload" >> "$MOCK_EVENTS"
-  if [[ "${MOCK_CREATE_422:-}" == yes ]]; then
-    code=422; body='{"message":"SECRET_BODY_LEAK"}'
+  if [[ -n "${MOCK_CREATE_CODE:-}" ]]; then
+    code="$MOCK_CREATE_CODE"; body='{"message":"SECRET_BODY_LEAK"}'
   else
     priv="$("$PYTHON_BIN" -I -c 'import json,sys; print("true" if json.loads(sys.argv[1])["private"] else "false")' "$payload")"
     name="$("$PYTHON_BIN" -I -c 'import json,sys; print(json.loads(sys.argv[1])["name"])' "$payload")"
@@ -372,9 +372,13 @@ for pair in 'status301:renamed or moved' 'status401:expired' 'status403:scopes' 
   if out="$(run "owner/${slug}" 2>&1)"; then fail "accepted $slug"; fi
   [[ "$out" == *"$hint"* && "$out" != *SECRET_BODY_LEAK* ]] || fail "bad hint or body leak for $slug"
 done
-reset_case
-if out="$(MOCK_CREATE_422=yes run 'owner/repo owner/missing' 2>&1)"; then fail 'accepted 422 create'; fi
-[[ "$out" == *'already exist'* && "$out" != *SECRET_BODY_LEAK* ]] || fail 'bad 422 create hint'
+for pair in '403:write:user + write:repository' '409:already exists' '413:quota' '422:invalid or reserved'; do
+  code="${pair%%:*}"
+  hint="${pair#*:}"
+  reset_case
+  if out="$(MOCK_CREATE_CODE="$code" run 'owner/repo owner/missing' 2>&1)"; then fail "accepted $code create"; fi
+  [[ "$out" == *"$hint"* && "$out" != *SECRET_BODY_LEAK* ]] || fail "bad $code create hint"
+done
 for flag in MOCK_CURL_FAIL MOCK_CURL_MAXSIZE MOCK_BAD_STATUS MOCK_EMPTY_BODY; do
   reset_case
   if out="$(env "$flag=yes" bash -c "cd '$SANDBOX/app' && env -u GITHUB_TOKEN -u CODEBERG_TOKEN PATH='$SANDBOX/bin:$PATH' GITHUB_TOKEN=fake-gh-secret CODEBERG_TOKEN=fake-cb-secret TMPDIR='$SANDBOX/tmp' bash ./migrate.sh --dry-run owner/repo" 2>&1)"; then

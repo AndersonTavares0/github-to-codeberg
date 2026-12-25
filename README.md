@@ -20,7 +20,7 @@ bash init.sh
 Edit the generated `.env` file and set `GITHUB_TOKEN` and `CODEBERG_TOKEN`. Exported non-empty environment variables take precedence.
 
 - [GitHub token settings](https://github.com/settings/tokens) — fine-grained read-only **Contents** and **Metadata** (or classic `public_repo` / `repo`)
-- [Codeberg token settings](https://codeberg.org/user/settings/applications) — `read:user` plus `write:repository` to create or push repositories
+- [Codeberg token settings](https://codeberg.org/user/settings/applications) — `write:user` and `write:repository`. Codeberg requires both to create a repository; `read:user` is enough when every destination already exists
 
 Keep tokens out of version control and terminal logs. Use a trusted machine and Git configuration.
 
@@ -73,9 +73,11 @@ Syntax and duplicate destinations (with batch line numbers) are checked before a
 | Symptom | What to check |
 | --- | --- |
 | HTTP 301 / 302 / 307 / 308 | Repository may have been renamed or transferred; redirects are not followed. |
-| HTTP 401 or 403 | Token validity, expiry, scopes, SSO authorization, or API rate limits. |
+| HTTP 401 or 403 | Token validity, expiry, scopes, SSO authorization, or API rate limits. A 403 on create usually means the Codeberg token lacks `write:user`. |
 | HTTP 404 or wrong owner | Repository spelling, private read access, or destination login. |
-| HTTP 422 on create | Name conflict, reserved name, or account limit. |
+| HTTP 409 on create | A repository with this name already exists. |
+| HTTP 413 | Codeberg storage quota exceeded. |
+| HTTP 422 on create | Invalid or reserved name. |
 | HTTP 429 or 5xx | Rate limit or transient provider error; wait and retry later. |
 | Push rejected | Write access, protected branches, unsupported refs, or atomic push support. Hidden `refs/pull/*` refs are excluded automatically. |
 | Bash / line-ending errors | Bash 4+ and LF endings. Use Git Bash or WSL on Windows. |

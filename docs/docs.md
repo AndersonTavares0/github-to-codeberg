@@ -25,7 +25,7 @@ Run `bash init.sh` from the checkout. It refuses symlinked `.env` or `migrate.sh
 4. **Mirror clone and safety checks.** Clone into a temporary directory under `${TMPDIR:-/tmp}`. Verify `git for-each-ref` exits cleanly when counting `refs/heads` and `refs/tags`. If empty and the destination exists, refuse to prune it. Deduplicate tree OIDs across branches and tags and scan `.gitattributes` for `filter=lfs` (recording a warning if found).
 5. **Post-clone privacy rechecks and creation.**
    - When the source started public (`private=false`), recheck GitHub source privacy after cloning; abort if it became private/internal or cannot be rechecked.
-   - New target: build JSON via `lib/metadata.py create_payload`, call `POST /api/v1/user/repos`, record creation immediately so validation or push-failure messages clearly warn about HTTP `201` and retrying with `--allow-existing`, and verify returned identity and privacy.
+   - New target: build JSON via `lib/metadata.py create_payload`, call `POST /api/v1/user/repos` (the token needs `write:user` and `write:repository`), record creation immediately so validation or push-failure messages clearly warn about HTTP `201` and retrying with `--allow-existing`, and verify returned identity and privacy.
    - Existing target: re-fetch visibility and identity after cloning.
 6. **Atomic explicit push.** For non-empty sources, run:
    ```bash
@@ -54,7 +54,9 @@ Because API checks and Git pushes are separate operations, avoid changing reposi
 Run from the repository root:
 
 ```bash
-bash -n init.sh migrate.sh tests/run.sh
+bash -n init.sh
+bash -n migrate.sh
+bash -n tests/run.sh
 python3 -I -m py_compile lib/metadata.py tests/test_metadata.py
 shellcheck -x -S warning init.sh migrate.sh tests/run.sh
 bash tests/run.sh
