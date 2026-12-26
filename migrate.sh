@@ -639,8 +639,15 @@ authenticated_git() {
     )
 }
 
-# Keep Git diagnostics useful while filtering accidental credential echoes.
+# Keep Git diagnostics and live progress useful while filtering credential echoes.
 git_transfer() {
+    if [[ -n "${PYTHON:-}" && -r "$SCRIPT_DIR/lib/metadata.py" ]]; then
+        authenticated_git "$@" 2>&1 | \
+            GH_BASIC_AUTH="${GH_BASIC_AUTH:-}" CB_BASIC_AUTH="${CB_BASIC_AUTH:-}" \
+            GITHUB_TOKEN="${GITHUB_TOKEN:-}" CODEBERG_TOKEN="${CODEBERG_TOKEN:-}" \
+            "$PYTHON" -I -u "$SCRIPT_DIR/lib/metadata.py" redact_stream >&2
+        return $?
+    fi
     local line
     authenticated_git "$@" 2>&1 | while IFS= read -r line || [[ -n "$line" ]]; do
         [[ -n "${GH_BASIC_AUTH:-}" ]] && line="${line//"$GH_BASIC_AUTH"/[REDACTED]}"
@@ -649,6 +656,12 @@ git_transfer() {
         [[ -n "${CODEBERG_TOKEN:-}" ]] && line="${line//"$CODEBERG_TOKEN"/[REDACTED]}"
         printf '%s\n' "$line" >&2
     done
+}
+
+git_progress_args() {
+    if [[ -t 2 && "${TERM:-}" != "dumb" ]]; then
+        printf '%s' "--progress"
+    fi
 }
 
 # Deduplicate tree OIDs across branches and tags so LFS checks stay fast.
@@ -869,8 +882,12 @@ migrate_single_repo() {
     tmp_base="${tmp_base%\\}"
     tmp_base="${tmp_base:-/}"
     WORK_DIR=$(mktemp -d "${tmp_base}/${TMP_DIR_PREFIX}XXXXXX") || return 1
+    local -a progress_args=()
+    local pflag
+    pflag="$(git_progress_args)"
+    [[ -n "$pflag" ]] && progress_args+=("$pflag")
     if ! git_transfer github.com x-access-token "$GITHUB_TOKEN" \
-        clone --mirror "https://github.com/$source.git" "$WORK_DIR/repo.git"; then
+        clone --mirror "${progress_args[@]}" "https://github.com/$source.git" "$WORK_DIR/repo.git"; then
         log_error "GitHub mirror clone failed for $source."
         return 1
     fi
@@ -934,7 +951,7 @@ migrate_single_repo() {
     # do not abort atomic pushes or delete Codeberg's own hidden refs.
     stage "Pushing branches and tags to $target"
     if ! git_transfer codeberg.org "$CODEBERG_LOGIN" "$CODEBERG_TOKEN" \
-        -C "$WORK_DIR/repo.git" push --prune --atomic "https://codeberg.org/$target.git" \
+        -C "$WORK_DIR/repo.git" push --prune --atomic "${progress_args[@]}" "https://codeberg.org/$target.git" \
         '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'; then
         if [[ "$CREATED_TARGET" == true ]]; then
             log_error "Repository $target was created on Codeberg (private=$private), but the push failed."

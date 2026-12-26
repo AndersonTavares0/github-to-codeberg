@@ -5,7 +5,7 @@ This is the design record behind guided mode, the repository picker and the retr
 | Part | Status |
 | --- | --- |
 | Milestone 1, explicit decisions | Implemented |
-| Milestone 2, stages and recovery | Implemented except live Git transfer progress |
+| Milestone 2, stages and recovery | Implemented (including live `\r`/`\n` credential-filtered Git progress on TTYs) |
 | Milestone 3, repository picker | Implemented as `--pick` and `--tui` |
 | Comparison with first-time users | Not done |
 | Authenticated migration against Codeberg | Not done |

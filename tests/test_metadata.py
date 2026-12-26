@@ -1,6 +1,7 @@
 """Unit tests for lib/metadata.py (stdlib only)."""
 
 import base64
+import io
 import json
 import os
 import subprocess
@@ -173,6 +174,21 @@ class TestMetadataExtract(unittest.TestCase):
         raw = b"user:secr3t+/[*]?&="
         encoded = metadata.main(["basic_auth"], raw)
         self.assertEqual(encoded, base64.b64encode(raw).decode("ascii"))
+
+    def test_redact_stream_handles_cr_and_lf_progress(self):
+        out = io.BytesIO()
+        data = (
+            b"Receiving objects: 50% tok-secret\r"
+            b"Receiving objects: 100% b64-secret, done.\n"
+            b"tail tok-secret"
+        )
+        metadata.redact_stream(io.BytesIO(data), out, ["tok-secret", "b64-secret"])
+        self.assertEqual(
+            out.getvalue(),
+            b"Receiving objects: 50% [REDACTED]\r"
+            b"Receiving objects: 100% [REDACTED], done.\n"
+            b"tail [REDACTED]",
+        )
 
     def test_cli_output_exact_ascii_and_sanitized_errors(self):
         ok = subprocess.run(

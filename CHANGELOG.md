@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+- Added live Git transfer progress (`--progress` on interactive TTYs) routed through a streaming `\r`/`\n`-aware credential redaction filter in `lib/metadata.py` (`redact_stream`).
+
 ### Usability & DX
 - Added `--interactive` (`-i`) for a guided single migration, with a suggested Codeberg destination, read-only preview and explicit destination confirmation.
 - Added `--pick` and `--tui` to choose GitHub repositories from a list, rename destinations and export the selection. Existing destinations are skipped.

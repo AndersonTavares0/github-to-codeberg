@@ -2,6 +2,7 @@
 
 import base64
 import json
+import os
 import re
 import sys
 
@@ -115,10 +116,56 @@ def build_branch_payload(branch):
     return json.dumps({"default_branch": valid}, separators=(",", ":"))
 
 
+def redact_stream(in_stream, out_stream, secrets):
+    """Stream lines and carriage-return progress updates while redacting secrets."""
+    ordered = sorted({s.encode("utf-8") for s in secrets if s}, key=len, reverse=True)
+    buf = bytearray()
+    read_fn = getattr(in_stream, "read1", in_stream.read)
+    while True:
+        chunk = read_fn(4096)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        start = 0
+        for i, byte in enumerate(buf):
+            if byte in (10, 13):  # '\n' or '\r'
+                segment = bytes(buf[start:i])
+                delim = bytes((byte,))
+                for secret in ordered:
+                    segment = segment.replace(secret, b"[REDACTED]")
+                out_stream.write(segment + delim)
+                out_stream.flush()
+                start = i + 1
+        if start:
+            del buf[:start]
+        if len(buf) > 65536:
+            segment = bytes(buf)
+            for secret in ordered:
+                segment = segment.replace(secret, b"[REDACTED]")
+            out_stream.write(segment)
+            out_stream.flush()
+            buf.clear()
+    if buf:
+        segment = bytes(buf)
+        for secret in ordered:
+            segment = segment.replace(secret, b"[REDACTED]")
+        out_stream.write(segment)
+        out_stream.flush()
+
+
 def main(argv, stdin_bytes=None):
     if not argv:
         raise ValueError("missing mode")
     mode = argv[0]
+    if mode == "redact_stream":
+        if len(argv) != 1:
+            raise ValueError("unexpected arguments")
+        secrets = [
+            os.environ.pop(name, "")
+            for name in ("GH_BASIC_AUTH", "CB_BASIC_AUTH", "GITHUB_TOKEN", "CODEBERG_TOKEN")
+        ]
+        redact_stream(sys.stdin.buffer, sys.stdout.buffer, secrets)
+        return ""
     if mode == "create_payload":
         if len(argv) != 3:
             raise ValueError("expected name and privacy")
