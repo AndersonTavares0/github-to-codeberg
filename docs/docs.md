@@ -19,7 +19,7 @@ Run `bash init.sh` from the checkout. It refuses symlinked `.env` or `migrate.sh
    - `private` alone decides target privacy. Forgejo also reports `internal` for a non-private repository whose owner profile is private; such a target is still refused for a private source.
    - `default_branch`: validated safe Git ref name per path segment (no leading `.` or trailing `.lock`, or empty if absent/invalid).
 3. **Target preflight.** Query the [Codeberg API](https://codeberg.org/api/swagger) for the destination:
-   - On `200`: with `--skip-existing`, skip without cloning (recording a warning if the source is private and the target is public, or if the target is empty). Otherwise validate identity and visibility, refuse private-to-public pushes, and require `--allow-existing`.
+   - On `200`: with `--skip-existing`, skip without cloning (recording a warning if the source is private and the target is public, or if the target is empty). Otherwise validate identity and visibility, refuse private-to-public pushes, and require `--allow-existing` for direct commands. In `--interactive` mode, show the plan and require the exact destination path before cloning. A guided dry run stops at the plan.
    - On `404`: confirm the target owner matches the authenticated login (case-insensitive ASCII).
    - Dry runs stop here and summarize would-create, would-update, and failed counts.
 4. **Mirror clone and safety checks.** Clone into a temporary directory under `${TMPDIR:-/tmp}`. Verify `git for-each-ref` exits cleanly when counting `refs/heads` and `refs/tags`. If empty and the destination exists, refuse to prune it. Deduplicate tree OIDs across branches and tags and scan `.gitattributes` for `filter=lfs` (recording a warning if found).
@@ -36,6 +36,12 @@ Run `bash init.sh` from the checkout. It refuses symlinked `.env` or `migrate.sh
 7. **Default branch alignment.** For newly created non-empty targets, best-effort `PATCH /api/v1/repos/$target` sets `default_branch` when that branch exists locally. For existing targets, log a warning if the default branch differs.
 8. **Cleanup.** Check that `WORK_DIR` is a real directory (not a symlink), restore writable bits (`chmod -R u+w`), and remove the temporary clone after each entry and via exit/signal traps.
 
+## Repository picker
+
+`--pick` and `--tui` run `lib/picker.py`, which only reads `GET /user/repos` from GitHub, one page of 30 at a time. It receives the GitHub token through its environment and never sees the Codeberg token. Prompts and terminal control bytes go to stderr. Stdout carries only `source target` rows, which `migrate.sh` validates like a batch file.
+
+`--tui` uses Python's `curses`. It falls back to the numbered list when `curses` is missing (as in Python for Windows), `TERM` is `dumb`, or the terminal is smaller than 48x9. Both modes imply `--skip-existing`, so a selection cannot update an existing destination.
+
 ## Credential and transport hardening
 
 - `curl` runs with `-q` (first flag, ignoring `.curlrc`), `--proto '=https'`, `--connect-timeout 10`, `--max-time 60`, `--max-filesize 10485760`, and reads the `Authorization: token ...` header from stdin. Redirects are not followed, and untrusted response bodies are never printed.
@@ -49,6 +55,8 @@ Queue validation errors and missing configuration stop before any API calls (exi
 
 Because API checks and Git pushes are separate operations, avoid changing repository visibility while a migration runs. If a push fails after creating a destination, the empty repository remains on Codeberg; inspect it first and pass `--allow-existing` when retrying.
 
+`--retry-file PATH` writes the failed pairs to a new file. It refuses an existing path before any API call.
+
 ## Offline checks
 
 Run from the repository root:
@@ -57,9 +65,9 @@ Run from the repository root:
 bash -n init.sh
 bash -n migrate.sh
 bash -n tests/run.sh
-python3 -I -m py_compile lib/metadata.py tests/test_metadata.py
+python3 -I -m py_compile lib/*.py tests/test_*.py
 shellcheck -x -S warning init.sh migrate.sh tests/run.sh
 bash tests/run.sh
 ```
 
-`tests/run.sh` isolates the CLI from real credentials, tests mocked API/Git flows (including HTTP status hints, `.env` parsing, LFS warnings, empty repos, `default_branch` updates, hidden `refs/pull/*` handling, atomic rollback, and credential-helper hardening), and runs `tests/test_metadata.py`. Live token scopes, server rules, and Codeberg `--atomic` support require separate verification with a disposable account/repository.
+`tests/run.sh` isolates the CLI from real credentials, tests mocked API/Git flows (including HTTP status hints, `.env` parsing, LFS warnings, empty repos, `default_branch` updates, hidden `refs/pull/*` handling, atomic rollback, and credential-helper hardening), and runs the unit tests in `tests/test_*.py`. Groups run in parallel, each in its own sandbox. Live token scopes, server rules, and Codeberg `--atomic` support require separate verification with a disposable account/repository.

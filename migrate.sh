@@ -53,6 +53,9 @@ E_RESET=""
 # Migration counters
 TOTAL_COUNT=0
 SUCCESS_COUNT=0
+CREATE_COUNT=0
+UPDATE_COUNT=0
+INCOMPLETE_COUNT=0
 SKIPPED_COUNT=0
 FAIL_COUNT=0
 DRY_CREATE_COUNT=0
@@ -137,6 +140,8 @@ usage() {
 ${SCRIPT_NAME} v${VERSION} - GitHub to Codeberg Migration Tool
 
 Usage:
+  bash ${SCRIPT_NAME} --interactive [--dry-run]
+  bash ${SCRIPT_NAME} --pick [--dry-run]
   bash ${SCRIPT_NAME} --check
   bash ${SCRIPT_NAME} [options] <github_user/repo> [more repos...]
   bash ${SCRIPT_NAME} [options] --file <repos.txt>
@@ -150,6 +155,11 @@ Arguments:
 Options:
   -h, --help           Show this help message
   -v, --version        Show version
+  --pick               Choose GitHub repositories from a numbered list.
+                       Existing targets are skipped
+  --tui                Like --pick, with arrow keys where the terminal allows
+  --retry-file PATH    Save failed pairs to a new private file for review
+  -i, --interactive    Guide one migration and confirm before writing
   --check              Verify dependencies and that both API tokens are accepted
                        (no repo needed; does not test token scopes)
   --dry-run            Check both APIs without cloning, creating or pushing
@@ -676,6 +686,7 @@ check_target_visibility() {
         log_error "Refusing to push a private source to a public repository."
         return 1
     fi
+    TARGET_PRIVATE="$actual"
     TARGET_DEFAULT_BRANCH="$branch"
 }
 
@@ -725,8 +736,67 @@ set_default_branch() {
 # Core Migration Flow
 # ----------------------------------------------------------------------------
 
+# Prompt on stderr so redirected output never hides a decision.
+interactive_terminal() { [[ -t 0 && -t 2 ]]; }
+
+pick_repositories() {
+    PICKER_SCREEN="$1" GITHUB_TOKEN="$GITHUB_TOKEN" "$PYTHON" -I "$SCRIPT_DIR/lib/picker.py" "$CODEBERG_LOGIN"
+}
+
+prompt_repo() {
+    local service="$1" suggested="${2:-}" input ref
+    while true; do
+        printf '%s repository%s (q to cancel): ' "$service" "${suggested:+ [$suggested]}" >&2
+        IFS= read -r input || return 1
+        [[ "$input" != q ]] || return 1
+        ref=$(normalize_repo_ref "${input:-$suggested}" "$service")
+        if [[ "$ref" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] &&
+            validate_repo_path "$ref" "$service"; then
+            printf '%s' "$ref"
+            return 0
+        fi
+        printf 'Enter owner/repo or a %s HTTPS repository URL.\n' "$service" >&2
+    done
+}
+
+stage() {
+    printf '  > %s\n' "$1" >&2
+}
+
+review_plan() {
+    local source="$1" target="$2" create="$3" private="$4" branch="$5" preview="$6" guided="$7"
+    local action=Create visibility=public source_visibility=public answer
+    [[ "$private" == true ]] && source_visibility=private
+    if [[ "$create" == false ]]; then
+        action=Update
+        private="$TARGET_PRIVATE"
+    fi
+    [[ "$private" == true ]] && visibility=private
+    if [[ "$guided" == true || "$preview" == true ]]; then
+        printf '\nMigration plan\n  GitHub     %s (%s)\n  Codeberg   %s (%s)\n  Action     %s\n  Source default branch   %s\n' \
+            "$source" "$source_visibility" "$target" "$visibility" "$action" "${branch:-unknown}" >&2
+        if [[ "$create" == false ]]; then
+            printf '  Target default branch   %s\n' "${TARGET_DEFAULT_BRANCH:-unknown}" >&2
+        fi
+        printf '  Transfers branches and tags only. Ref differences and write access are unverified.\n' >&2
+    fi
+    if [[ "$create" == false ]]; then
+        if [[ -n "$branch" && -n "$TARGET_DEFAULT_BRANCH" && "$branch" != "$TARGET_DEFAULT_BRANCH" ]]; then
+            record_warning "$target: Default branch differs (source='$branch', target='$TARGET_DEFAULT_BRANCH'). Review the target before updating."
+        fi
+        printf '  Back up %s. Updating can overwrite history and delete branches and tags.\n' "$target" >&2
+    fi
+    if [[ "$preview" == true || "$guided" != true ]]; then
+        return 0
+    fi
+    printf '\nType %s to confirm, edit to change destination, or Enter to cancel: ' "$target" >&2
+    IFS= read -r answer || return 2
+    [[ "$answer" != edit ]] || return 3
+    [[ "$answer" == "$target" ]] || return 2
+}
+
 migrate_single_repo() {
-    local source="$1" target="$2" dry_run="$3" allow_existing="$4" skip_existing="$5"
+    local source="$1" target="$2" dry_run="$3" allow_existing="$4" skip_existing="$5" guided="${6:-false}"
     local info private src_default_branch owner="${2%%/*}" create=false
     local recheck_info recheck_private tmp_base ref_count=0
     local tgt_info tgt_private tgt_empty
@@ -759,13 +829,6 @@ migrate_single_repo() {
                 return 0
             fi
             check_target_visibility "$target" "$private" || return 1
-            log_warn "Updating existing target $target can overwrite or delete branches and tags."
-            if [[ "$allow_existing" != true ]]; then
-                log_error "Target $target already exists. Review it and retry with:"
-                log_error "  bash ${SCRIPT_NAME} --dry-run --allow-existing \"${source} ${target}\""
-                log_error "  (Or use --skip-existing to skip existing destinations.)"
-                return 1
-            fi
             ;;
         404)
             if [[ "$(to_lower "$owner")" != "$(to_lower "$CODEBERG_LOGIN")" ]]; then
@@ -780,6 +843,16 @@ migrate_single_repo() {
             ;;
     esac
 
+    review_plan "$source" "$target" "$create" "$private" "$src_default_branch" "$dry_run" "$guided" || return $?
+    if [[ "$create" == false ]]; then
+        if [[ "$allow_existing" != true && "$guided" != true ]]; then
+            log_error "Target $target already exists. Review it and retry with:"
+            log_error "  bash ${SCRIPT_NAME} --dry-run --allow-existing \"${source} ${target}\""
+            log_error "  (Or use --skip-existing to skip existing destinations.)"
+            return 1
+        fi
+    fi
+    local reviewed_private="${TARGET_PRIVATE:-}" reviewed_branch="$TARGET_DEFAULT_BRANCH"
     if [[ "$dry_run" == true ]]; then
         if [[ "$create" == true ]]; then
             DRY_CREATE_COUNT=$((DRY_CREATE_COUNT + 1))
@@ -790,6 +863,7 @@ migrate_single_repo() {
         return 0
     fi
 
+    stage "Cloning $source"
     tmp_base="${TMPDIR:-/tmp}"
     tmp_base="${tmp_base%/}"
     tmp_base="${tmp_base%\\}"
@@ -801,6 +875,7 @@ migrate_single_repo() {
         return 1
     fi
 
+    stage "Checking branches, tags and visibility"
     if ! ref_count=$(git -C "$WORK_DIR/repo.git" for-each-ref refs/heads refs/tags | wc -l); then
         log_error "Failed to list refs in cloned repository $source."
         return 1
@@ -833,6 +908,7 @@ migrate_single_repo() {
     fi
 
     if [[ "$create" == true ]]; then
+        stage "Creating $target"
         create_target "$target" "$private" || return 1
     else
         # A long clone can leave the preflight visibility check stale.
@@ -842,6 +918,10 @@ migrate_single_repo() {
             return 1
         fi
         check_target_visibility "$target" "$private" || return 1
+        if [[ "$TARGET_PRIVATE" != "$reviewed_private" || "$TARGET_DEFAULT_BRANCH" != "$reviewed_branch" ]]; then
+            log_error "Target visibility or default branch changed. Review $target again before pushing."
+            return 1
+        fi
     fi
 
     if (( ref_count == 0 )) && [[ "$create" == true ]]; then
@@ -852,6 +932,7 @@ migrate_single_repo() {
 
     # Push explicit branch/tag namespaces so GitHub hidden refs (e.g. refs/pull/*)
     # do not abort atomic pushes or delete Codeberg's own hidden refs.
+    stage "Pushing branches and tags to $target"
     if ! git_transfer codeberg.org "$CODEBERG_LOGIN" "$CODEBERG_TOKEN" \
         -C "$WORK_DIR/repo.git" push --prune --atomic "https://codeberg.org/$target.git" \
         '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'; then
@@ -867,10 +948,9 @@ migrate_single_repo() {
 
     if [[ "$create" == true ]] && [[ -n "$src_default_branch" ]]; then
         if git -C "$WORK_DIR/repo.git" show-ref --verify --quiet "refs/heads/$src_default_branch"; then
+            stage "Setting default branch to $src_default_branch"
             set_default_branch "$target" "$src_default_branch"
         fi
-    elif [[ "$create" == false && -n "$src_default_branch" && -n "$TARGET_DEFAULT_BRANCH" && "$src_default_branch" != "$TARGET_DEFAULT_BRANCH" ]]; then
-        record_warning "${target}: Default branch differs (source='$src_default_branch', target='$TARGET_DEFAULT_BRANCH'). Update it in Codeberg if needed."
     fi
 
     log_success "Migration completed: $source -> $target"
@@ -887,11 +967,11 @@ main() {
         log_error "On macOS, install a newer Bash with: brew install bash"
         exit 1
     fi
-    local dry_run=false allow_existing=false skip_existing=false check_only=false
+    local interactive=false dry_run=false allow_existing=false skip_existing=false check_only=false
     trap cleanup_repo EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    local batch_file=""
+    local batch_file="" retry_file="" pick=false screen=false
     local -a repo_queue=()
     QUEUE_LABELS=()
 
@@ -900,6 +980,17 @@ main() {
         case "$1" in
             -h|--help)        usage ;;
             -v|--version)     version ;;
+            -i|--interactive) interactive=true; shift ;;
+            --tui) pick=true; screen=true; shift ;;
+            --pick) pick=true; shift ;;
+            --retry-file)
+                if [[ -n "$retry_file" || -z "${2:-}" || "$2" == -* ]]; then
+                    log_error "Specify --retry-file once with a new file path."
+                    exit 1
+                fi
+                retry_file="$2"
+                shift 2
+                ;;
             --check)          check_only=true; shift ;;
             --dry-run)        dry_run=true; shift ;;
             --allow-existing) allow_existing=true; shift ;;
@@ -942,6 +1033,56 @@ main() {
         exit 1
     fi
 
+    if [[ "$check_only" == true && ( "$dry_run" == true || "$allow_existing" == true ||
+          "$skip_existing" == true || -n "$retry_file" || "$pick" == true ) ]]; then
+        log_error "Use --check by itself to verify credentials."
+        exit 1
+    fi
+    if [[ -n "$retry_file" && ( "$dry_run" == true || -e "$retry_file" || -L "$retry_file" ) ]]; then
+        log_error "Use --retry-file only on a real run with a new file path."
+        exit 1
+    fi
+    if [[ "$pick" == true ]]; then
+        if [[ "$interactive" == true || "$allow_existing" == true || -n "$batch_file" ||
+              ${#repo_queue[@]} -gt 0 ]] || ! interactive_terminal; then
+            log_error "Run --pick in a terminal without repository arguments, --interactive or --allow-existing."
+            exit 1
+        fi
+        validate_dependencies
+        load_env
+        load_codeberg_login
+        local selection entry
+        selection=$(pick_repositories "$screen") || return 1
+        [[ -n "$selection" ]] || { log_info "No repositories selected for migration."; return 0; }
+        while IFS= read -r entry; do
+            repo_queue+=("${entry%$'\r'}")
+            QUEUE_LABELS+=("selection ${#repo_queue[@]}")
+        done <<< "$selection"
+        skip_existing=true
+    fi
+
+    if [[ "$interactive" == true ]]; then
+        if [[ "$check_only" == true || "$allow_existing" == true || "$skip_existing" == true ||
+              -n "$batch_file" || ${#repo_queue[@]} -gt 0 ]]; then
+            log_error "Use --interactive alone or with --dry-run."
+            exit 1
+        fi
+        if ! interactive_terminal; then
+            log_error "Interactive mode needs a terminal. Use --dry-run owner/repo for scripts."
+            exit 1
+        fi
+        validate_dependencies
+        load_env
+        load_codeberg_login
+        local source_input target_input
+        printf '\nGitHub to Codeberg  /  signed in as %s on Codeberg\nEnter owner/repo or an HTTPS URL. No changes before confirmation.\n' "$CODEBERG_LOGIN" >&2
+        source_input=$(prompt_repo GitHub) || { log_info "Canceled. No changes made."; return 0; }
+        target_input=$(prompt_repo Codeberg "$CODEBERG_LOGIN/${source_input#*/}") ||
+            { log_info "Canceled. No changes made."; return 0; }
+        repo_queue+=("$source_input $target_input")
+        QUEUE_LABELS+=("interactive")
+    fi
+
     if [[ "$check_only" == true ]]; then
         if [[ -n "$batch_file" || ${#repo_queue[@]} -gt 0 ]]; then
             log_error "Do not combine --check with repositories or --file."
@@ -980,6 +1121,7 @@ main() {
 
     if [[ ${#repo_queue[@]} -eq 0 ]]; then
         log_error "No repositories specified."
+        printf '  One repository   bash %s -i\n  Choose several   bash %s --pick\n  Check tokens     bash %s --check\n  Preview a batch  bash %s --dry-run --file repos.txt\n' "$SCRIPT_NAME" "$SCRIPT_NAME" "$SCRIPT_NAME" "$SCRIPT_NAME" >&2
         printf 'Use --help for usage information.\n' >&2
         exit 1
     fi
@@ -994,8 +1136,22 @@ main() {
 
     # Fail fast on malformed entries or duplicate targets before any API calls.
     prevalidate_queue "${repo_queue[@]}" || exit 1
-    validate_dependencies
-    load_env
+    if [[ "$pick" == true && "$dry_run" != true ]]; then
+        local confirm idx_pick
+        printf '\nReview selection. Existing repositories will be skipped.\n' >&2
+        for idx_pick in "${!PARSED_SOURCES[@]}"; do
+            printf '  %s -> %s\n' "${PARSED_SOURCES[$idx_pick]}" "${PARSED_TARGETS[$idx_pick]}" >&2
+        done
+        printf 'Type migrate %s to start, or press Enter to cancel: ' "$TOTAL_COUNT" >&2
+        if ! IFS= read -r confirm || [[ "$confirm" != "migrate $TOTAL_COUNT" ]]; then
+            log_info "Canceled. No changes made."
+            return 0
+        fi
+    fi
+    if [[ "$interactive" != true && "$pick" != true ]]; then
+        validate_dependencies
+        load_env
+    fi
     if ! GH_BASIC_AUTH="$(compute_basic_auth x-access-token "$GITHUB_TOKEN")"; then
         log_error "Could not initialize GitHub credential redaction helper."
         exit 1
@@ -1012,7 +1168,18 @@ main() {
         prev_skipped=$SKIPPED_COUNT
 
         log_progress "$current" "$TOTAL_COUNT" "$github_repo" "$codeberg_repo"
-        migrate_single_repo "$github_repo" "$codeberg_repo" "$dry_run" "$allow_existing" "$skip_existing" || result=1
+        while true; do
+            result=0
+            migrate_single_repo "$github_repo" "$codeberg_repo" "$dry_run" "$allow_existing" "$skip_existing" "$interactive" || result=$?
+            [[ "$interactive" == true && "$result" == 3 ]] || break
+            # Guided mode has one entry, so these warnings describe the abandoned target.
+            WARNINGS_SUMMARY=()
+            codeberg_repo=$(prompt_repo Codeberg "$codeberg_repo") || { result=2; break; }
+        done
+        if [[ "$interactive" == true && "$result" == 2 ]]; then
+            log_info "Canceled. No changes made."
+            return 0
+        fi
         if ! cleanup_repo; then
             log_warn "Could not remove temporary directory: ${WORK_DIR}"
             WORK_DIR=""
@@ -1021,9 +1188,17 @@ main() {
         if [[ $result -eq 0 ]]; then
             if (( SKIPPED_COUNT == prev_skipped )); then
                 SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
+                if [[ "$CREATED_TARGET" == true ]]; then
+                    CREATE_COUNT=$((CREATE_COUNT + 1))
+                else
+                    UPDATE_COUNT=$((UPDATE_COUNT + 1))
+                fi
             fi
         else
             FAIL_COUNT=$((FAIL_COUNT + 1))
+            if [[ "$CREATED_TARGET" == true ]]; then
+                INCOMPLETE_COUNT=$((INCOMPLETE_COUNT + 1))
+            fi
             if [[ "$github_repo" != "$codeberg_repo" ]]; then
                 failed_entries+=("${github_repo} ${codeberg_repo}")
             else
@@ -1054,13 +1229,17 @@ main() {
         (( SKIPPED_COUNT > 0 )) && printf '  Would skip:   %s\n' "$SKIPPED_COUNT"
         printf '  Failed:       %s\n' "$FAIL_COUNT"
     else
-        if [[ $FAIL_COUNT -eq 0 ]]; then
+        if (( SKIPPED_COUNT == TOTAL_COUNT )); then
+            printf 'No repositories migrated. All targets were skipped.\n'
+        elif [[ $FAIL_COUNT -eq 0 ]]; then
             printf '%bAll Migrations Completed%b\n' "${C_GREEN}${C_BOLD}" "$C_RESET"
         else
             printf '%bMigration Finished with Errors%b\n' "${C_YELLOW}${C_BOLD}" "$C_RESET"
         fi
         printf '  Total:   %s\n' "$TOTAL_COUNT"
         printf '  Success: %s\n' "$SUCCESS_COUNT"
+        printf '  Created: %s\n  Updated: %s\n' "$CREATE_COUNT" "$UPDATE_COUNT"
+        (( INCOMPLETE_COUNT > 0 )) && printf '  Created but incomplete (included in failures): %s\n' "$INCOMPLETE_COUNT"
         (( SKIPPED_COUNT > 0 )) && printf '  Skipped: %s\n' "$SKIPPED_COUNT"
         printf '  Failed:  %s\n' "$FAIL_COUNT"
     fi
@@ -1075,6 +1254,17 @@ main() {
 
     if [[ ${#failed_entries[@]} -gt 0 ]]; then
         printf '\n  Failed entries (paste into a retry batch file):\n' >&2
+        if [[ -n "$retry_file" ]]; then
+            if printf '%s\n' "${failed_entries[@]}" | "$PYTHON" -I -c '
+import sys
+with open(sys.argv[1], "xb") as output:
+    output.write(sys.stdin.buffer.read())
+' "$retry_file"; then
+                printf '  Review failed entries with bash %q --dry-run --file %q\n' "$SCRIPT_NAME" "$retry_file" >&2
+            else
+                log_error "Could not save retry file. Use the failed entries below."
+            fi
+        fi
         local fr
         for fr in "${failed_entries[@]}"; do
             printf '    %s\n' "$fr" >&2

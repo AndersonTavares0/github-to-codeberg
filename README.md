@@ -24,6 +24,36 @@ Edit the generated `.env` file and set `GITHUB_TOKEN` and `CODEBERG_TOKEN`. Expo
 
 Keep tokens out of version control and terminal logs. Use a trusted machine and Git configuration.
 
+### Guided migration
+
+Open a terminal and run the following commands after configuring both tokens.
+
+```bash
+bash migrate.sh --check
+bash migrate.sh --interactive
+```
+
+1. Paste a GitHub repository URL or enter `owner/repo`.
+2. Press Enter to use the suggested Codeberg destination under your authenticated login, or enter another path or Codeberg URL. Type `q` at either repository prompt to quit.
+3. Review the source, destination, visibility and action. To proceed, type the exact destination, such as `myuser/hello-world`. Press Enter to cancel.
+
+**Updating an existing destination can overwrite history and delete branches or tags.** In guided mode, typing the destination authorizes this update for one repository. Back it up first.
+
+Use `bash migrate.sh -i --dry-run` to see the plan without a confirmation prompt or any writes. Guided mode requires a terminal and accepts only one repository per run.
+
+### Choose several repositories
+
+```bash
+bash migrate.sh --pick --dry-run
+bash migrate.sh --pick
+```
+
+The picker lists the GitHub repositories your token can read, with nothing selected. Enter a number to select or clear a repository, `n` and `p` to change page, and `f TEXT` to filter the current page. Enter `r` to review and rename destinations, or `e` to export the selection as a batch file. The real run starts only after you type `migrate` and the number of repositories, such as `migrate 3`.
+
+**Existing destinations are always skipped in this mode.** Use `--tui` instead of `--pick` for arrow keys. It falls back to the numbered list on terminals without support, including Git Bash with Python for Windows.
+
+### Direct commands and scripts
+
 Replace `myuser` with your Codeberg login. Keep source and destination together in one quoted argument:
 
 ```bash
@@ -36,14 +66,14 @@ You can also pass anchored HTTPS repository URLs (`https://github.com/owner/repo
 
 ## Choose a destination
 
-- A single `owner/repo` uses the same path on both services.
+- Outside guided mode, a single `owner/repo` uses the same path on both services.
 - Missing repositories are created only in the authenticated Codeberg account. For an organization, create the repository first and verify its visibility.
 - New destinations inherit source privacy (`internal` GitHub repos are treated as private) and receive the source `default_branch` when present.
 - Existing destinations keep their visibility. Pushing a private source to a public destination is refused.
 - An empty source repository creates an empty destination without pushing, and refuses to prune an existing target.
 
 > [!WARNING]
-> **An existing destination requires `--allow-existing`.** Pushing with `--prune --atomic` can overwrite history and delete branches or tags missing from the source. Back up the destination first. The flag applies to every entry in that invocation.
+> **Outside guided mode, updating an existing destination requires `--allow-existing`.** Pushing with `--prune --atomic` can overwrite history and delete branches or tags missing from the source. Back up the destination first. The flag applies to every entry in that invocation.
 
 ```bash
 bash migrate.sh --dry-run --allow-existing "octocat/Hello-World myuser/hello-world"
@@ -65,6 +95,8 @@ octocat/Spoon-Knife -> myuser/spoon-knife  # optional arrow syntax
 bash migrate.sh --dry-run --file repos.txt
 bash migrate.sh --skip-existing --file repos.txt
 ```
+
+Add `--retry-file failed.txt` to save failed entries to a new file. An existing file is never overwritten.
 
 Syntax and duplicate destinations (with batch line numbers) are checked before any API call. During migration, a failed entry does not stop the queue, warnings are summarized at the end, failed entries are printed to stderr in pasteable `source target` format, and the command exits with status `1` if any entry fails. Use `--skip-existing` when re-running a partially failed batch without risking updates to already-migrated targets. It also skips a repository that was created but never received its push, and warns when that target is empty. If creation succeeded before a push failure, inspect the remote first — retrying now targets an existing repository and requires `--allow-existing`.
 

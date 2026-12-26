@@ -22,12 +22,12 @@ Keep changes focused and compatible with Bash 4 or later (and avoid Bash 4+ synt
 bash -n init.sh
 bash -n migrate.sh
 bash -n tests/run.sh
-python3 -I -m py_compile lib/metadata.py tests/test_metadata.py
+python3 -I -m py_compile lib/*.py tests/test_*.py
 shellcheck -x -S warning init.sh migrate.sh tests/run.sh
 bash tests/run.sh
 ```
 
-`bash tests/run.sh` runs both the offline shell integration tests and the Python unit tests (`tests/test_metadata.py`). Tests use fake credentials, simulated API responses, and temporary local Git repositories.
+`bash tests/run.sh` runs both the offline shell integration tests and the Python unit tests (`tests/test_*.py`). Groups run in parallel, each in its own sandbox. Run one with `bash tests/run.sh 3`. Tests use fake credentials, simulated API responses, and temporary local Git repositories.
 
 ## Pull requests
 
