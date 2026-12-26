@@ -23,3 +23,11 @@ Python 3.6+ (standard library only) is a runtime dependency for strict JSON vali
 
 - **Completed on GitHub:** Private Vulnerability Reporting enabled and verified; `SECURITY.md` and `.github/ISSUE_TEMPLATE/config.yml` updated accordingly. Secret scanning and push protection are enabled. The `main` ruleset blocks deletions and force pushes, requires PRs, and requires the `offline` status check; administrators and some installed apps can bypass it.
 - **Requires user credentials:** Before tagging/releasing, run an authenticated smoke test against a disposable private GitHub source and Codeberg destination. Confirm the token scopes, visibility preservation, branches/tags, `default_branch`, and `--atomic` push behavior on the live Codeberg server. Handle Git LFS objects separately.
+
+## Follow-up review
+
+The transport now fetches branches and tags in one bare clone. The local Git fixture checks that tag-only objects transfer and GitHub pull request refs stay out of both the temporary clone and destination. The LFS warning still scans the trees reachable directly through branches and tags. It does not inventory historical LFS objects.
+
+The progress filter discards oversized records instead of flushing partial text. Queue and tree deduplication use associative lookups. The selector reuses an empty page response and preserves the current screen when returning from review.
+
+The GitHub check confirmed that pull requests and status checks are required on main, force pushes and deletion are restricted, and secret scanning, push protection, and private vulnerability reporting are enabled. Provider checks and the actual push remain separate operations. A repository replaced under the same path with matching visibility and default branch can pass current checks. Comparing provider repository IDs would reduce that remaining risk.

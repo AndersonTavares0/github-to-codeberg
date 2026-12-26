@@ -391,7 +391,7 @@ prevalidate_queue() {
     local -a raw_labels=()
     local count="${#raw_entries[@]}"
     local idx raw entry label github_repo codeberg_repo arrow extra key
-    local seen_targets=$'\n'
+    local -A seen_targets=()
     local errors=0
 
     # Caller sets QUEUE_LABELS in parallel when available.
@@ -437,12 +437,12 @@ prevalidate_queue() {
             continue
         fi
         key="$(to_lower "$codeberg_repo")"
-        if [[ "$seen_targets" == *$'\n'"${key}"$'\n'* ]]; then
+        if [[ -n "${seen_targets[$key]:-}" ]]; then
             log_error "Duplicate destination '${codeberg_repo}' (${label})."
             errors=$((errors + 1))
             continue
         fi
-        seen_targets+="${key}"$'\n'
+        seen_targets["$key"]=1
         PARSED_SOURCES+=("$github_repo")
         PARSED_TARGETS+=("$codeberg_repo")
     done
@@ -667,15 +667,15 @@ git_progress_args() {
 # Deduplicate tree OIDs across branches and tags so LFS checks stay fast.
 check_lfs_warning() {
     local repo_dir="$1" source="$2" oid ref
-    local seen_trees=$'\n'
+    local -A seen_trees=()
     while IFS= read -r ref; do
         [[ -n "$ref" ]] || continue
         oid="$(git -C "$repo_dir" rev-parse --verify "${ref}^{tree}" 2>/dev/null || true)"
         [[ -n "$oid" ]] || continue
-        if [[ "$seen_trees" == *$'\n'"${oid}"$'\n'* ]]; then
+        if [[ -n "${seen_trees[$oid]:-}" ]]; then
             continue
         fi
-        seen_trees+="${oid}"$'\n'
+        seen_trees["$oid"]=1
         if git -C "$repo_dir" grep -q 'filter=lfs' "$oid" -- ':(glob)**/.gitattributes' 2>/dev/null; then
             record_warning "${source}: Git LFS attributes detected (.gitattributes). LFS objects are NOT transferred."
             return 0
@@ -887,8 +887,9 @@ migrate_single_repo() {
     pflag="$(git_progress_args)"
     [[ -n "$pflag" ]] && progress_args+=("$pflag")
     if ! git_transfer github.com x-access-token "$GITHUB_TOKEN" \
-        clone --mirror "${progress_args[@]}" "https://github.com/$source.git" "$WORK_DIR/repo.git"; then
-        log_error "GitHub mirror clone failed for $source."
+        clone --bare --no-local --no-tags -c 'remote.origin.fetch=+refs/tags/*:refs/tags/*' \
+        ${progress_args[@]+"${progress_args[@]}"} "https://github.com/$source.git" "$WORK_DIR/repo.git"; then
+        log_error "GitHub clone failed for $source."
         return 1
     fi
 
@@ -951,7 +952,7 @@ migrate_single_repo() {
     # do not abort atomic pushes or delete Codeberg's own hidden refs.
     stage "Pushing branches and tags to $target"
     if ! git_transfer codeberg.org "$CODEBERG_LOGIN" "$CODEBERG_TOKEN" \
-        -C "$WORK_DIR/repo.git" push --prune --atomic "${progress_args[@]}" "https://codeberg.org/$target.git" \
+        -C "$WORK_DIR/repo.git" push --prune --atomic ${progress_args[@]+"${progress_args[@]}"} "https://codeberg.org/$target.git" \
         '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'; then
         if [[ "$CREATED_TARGET" == true ]]; then
             log_error "Repository $target was created on Codeberg (private=$private), but the push failed."
