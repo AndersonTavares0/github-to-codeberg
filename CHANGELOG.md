@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 ## [Unreleased]
 
 ### Usability & DX
+- Added `--interactive` (`-i`) for a guided single migration, with a suggested Codeberg destination, read-only preview and explicit destination confirmation.
+- Added `--pick` and `--tui` to choose GitHub repositories from a list, rename destinations and export the selection. Existing destinations are skipped.
+- Added `--retry-file PATH` to save failed entries to a new file.
+- Plans now show both default branches before any write, and progress lines name the current stage. The summary separates created, updated, skipped and incomplete repositories.
+- `--check` now rejects migration options instead of ignoring them.
+- `tests/run.sh` runs its groups in parallel.
 - Added `--check` to confirm that both API tokens are accepted (scopes are not tested) and print authenticated logins without needing a repository argument.
 - Added `--skip-existing` (mutually exclusive with `--allow-existing`) to skip existing destinations safely when re-running partially failed batches, warning if a private source skips a public target or the skipped target is empty.
 - Accepted anchored HTTPS repository URLs (`https://github.com/owner/repo[.git]` and `https://codeberg.org/owner/repo[.git]`), optional `->` arrow syntax, and whitespace-prefixed inline `#` comments in batch files, with line numbers in validation errors.

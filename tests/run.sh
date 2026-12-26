@@ -6,6 +6,33 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REAL_GIT="$(command -v git)"
+
+# With no arguments, run every group at once. Each group is a separate process
+# with its own sandbox. Use "bash tests/run.sh 3" to run only group 3.
+GROUP_COUNT=10
+if (( $# == 0 )); then
+  LOGS="$(mktemp -d "${TMPDIR:-/tmp}/gh2cb_logs_XXXXXX")"
+  pids=()
+  trap 'rm -rf "$LOGS"' EXIT
+  trap 'kill "${pids[@]}" 2>/dev/null || true; exit 130' INT TERM
+  for ((n = 1; n <= GROUP_COUNT; n++)); do
+    bash "${BASH_SOURCE[0]}" "$n" > "$LOGS/$n" 2>&1 </dev/null &
+    pids+=("$!")
+  done
+  failed=0
+  for ((n = 1; n <= GROUP_COUNT; n++)); do
+    status=0
+    wait "${pids[n - 1]}" || status=$?
+    cat "$LOGS/$n"
+    if (( status != 0 )) || ! grep -q '^ok - ' "$LOGS/$n"; then
+      printf 'FAIL: group %s (exit %s)\n' "$n" "$status" >&2
+      failed=1
+    fi
+  done
+  exit "$failed"
+fi
+GROUP="$1"
+group() { [[ "$GROUP" == "$1" ]]; }
 SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/gh2cb_test_XXXXXX")"
 trap 'rm -rf "$SANDBOX"' EXIT
 mkdir -p "$SANDBOX/bin" "$SANDBOX/realgit" "$SANDBOX/app" "$SANDBOX/tmp"
@@ -195,6 +222,18 @@ esac
 MOCK_GIT
 chmod +x "$SANDBOX/bin/git"
 
+# Only the sandbox bypasses terminal detection for scripted prompt tests.
+guided() (
+  cd "$SANDBOX/app"
+  export PATH="$SANDBOX/bin:$PATH" TMPDIR="$SANDBOX/tmp"
+  export GITHUB_TOKEN=fake-gh-secret CODEBERG_TOKEN=fake-cb-secret
+  # shellcheck source=migrate.sh
+  source ./migrate.sh
+  interactive_terminal() { return 0; }
+  main --interactive "$@"
+)
+
+if group 1; then
 # 1. init.sh setup & error paths
 cp "$ROOT/init.sh" "$ROOT/.env.example" "$SANDBOX/app/"
 bash "$SANDBOX/app/init.sh" >/dev/null
@@ -224,6 +263,65 @@ out="$(bash "$SANDBOX/app/migrate.sh" --version 2>&1)" || fail 'version failed'
 [[ "$out" == migrate.sh\ v* ]] || fail 'unexpected version output'
 pass 'help and version output are clean and document new flags'
 
+reset_case
+if out="$(run -i </dev/null 2>&1)"; then fail 'non-terminal input accepted'; fi
+if out="$(guided --allow-existing 2>&1)"; then fail 'unsafe flag combination'; fi
+[[ ! -s "$MOCK_EVENTS" ]] || fail 'invalid mode contacted APIs'
+out="$(guided --dry-run <<< $'invalid\nhttps://github.com/other/repo.git\n' 2>&1)" || fail 'guided preview'
+[[ "$out" == *'owner/repo (public)'* && "$out" != *'to confirm'* ]] || fail 'incorrect suggested target'
+out="$(guided <<< $'owner/existing\n\nwrong' 2>&1)" || fail 'guided cancellation'
+[[ "$out" == *'delete branches'* && "$out" == *'Canceled.'* ]] || fail 'missing update warning'
+out="$(guided <<< $'owner/repo\n' 2>&1)" || fail 'EOF on confirmation'
+[[ "$out" == *'Canceled.'* ]] || fail 'EOF did not cancel'
+! grep -Eq 'clone --mirror|POST |push --prune' "$MOCK_EVENTS" || fail 'writes without confirmation'
+pass 'guided preview, retry, default target and cancellation are safe'
+
+reset_case
+out="$(guided <<< $'owner/private\nowner/missing\nowner/missing' 2>&1)" || fail 'guided creation'
+[[ "$out" == *'owner/missing (private)'* ]] || fail 'missing private label'
+grep -q 'push --prune --atomic' "$MOCK_EVENTS" || fail 'confirmed push missing'
+check_no_secrets
+pass 'guided confirmation creates a private destination'
+
+fi
+
+if group 2; then
+# Run the actual picker with a local list instead of the GitHub endpoint.
+mv "$SANDBOX/app/lib/picker.py" "$SANDBOX/app/lib/picker_impl.py"
+cat > "$SANDBOX/app/lib/picker.py" <<'PICKER'
+import os, runpy, sys
+module = runpy.run_path(os.path.join(os.path.dirname(__file__), "picker_impl.py"))
+module["line_picker"].__globals__["fetch_page"] = lambda token, page: [
+    {"full_name": "owner/" + repo, "private": False, "archived": False}
+    for repo in ("missing", "existing")]
+sys.exit(module["main"]())
+PICKER
+pick_test() (
+  cd "$SANDBOX/app"
+  export PATH="$SANDBOX/bin:$PATH" TMPDIR="$SANDBOX/tmp" TERM=dumb
+  export GITHUB_TOKEN=fake-gh-secret CODEBERG_TOKEN=fake-cb-secret
+  # shellcheck source=migrate.sh
+  source ./migrate.sh
+  interactive_terminal() { return 0; }
+  # Model separate terminal reads. Python buffers piped stdin beyond the review.
+  pick_repositories() {
+    PICKER_SCREEN="$1" GITHUB_TOKEN="$GITHUB_TOKEN" "$PYTHON" -I "$SCRIPT_DIR/lib/picker.py" "$CODEBERG_LOGIN" <<< $'1\n2\nr\n'
+  }
+  main "$@"
+)
+reset_case
+out="$(pick_test --tui --dry-run <<< $'1\n2\nr\n' 2>&1)" || fail 'line fallback preview failed'
+[[ "$out" == *'Would create: 1'* && "$out" == *'Would skip:   1'* ]] || fail 'picker plan'
+out="$(pick_test --pick <<< no 2>&1)" || fail 'selection cancellation'
+! grep -Eq 'POST |push --prune|clone --mirror' "$MOCK_EVENTS" || fail 'unconfirmed selection wrote'
+out="$(pick_test --pick <<< 'migrate 2' 2>&1)" || fail 'confirmed picker batch'
+[[ "$(grep -c 'push --prune' "$MOCK_EVENTS")" == 1 ]] || fail 'picker updated existing target'
+check_no_secrets
+reset_case
+if out="$(run --pick </dev/null 2>&1)"; then fail 'picker accepted non-terminal input'; fi
+[[ ! -s "$MOCK_EVENTS" ]] || fail 'refused picker contacted APIs'
+pass 'picker fallback, plan, cancellation and create-only batch'
+
 # 3. --check mode
 reset_case
 out="$(run --check 2>&1)" || fail '--check failed'
@@ -250,6 +348,9 @@ if out="$(run 'owner/a owner/dup' 'owner/b owner/DUP' 2>&1)"; then fail 'case-in
 ! grep -q 'https://' "$MOCK_EVENTS" || fail 'API called despite duplicate targets'
 pass 'CLI errors, conflicting flags, and case-insensitive duplicates fail before API calls'
 
+fi
+
+if group 3; then
 # 5. Safe anchored URL normalization, arrow syntax, inline comments, line numbers
 reset_case
 printf 'https://github.com/owner/repo.git -> https://codeberg.org/owner/target/  # note\r\n' > "$SANDBOX/batch_url"
@@ -298,6 +399,9 @@ fi
 ! grep -Eq 'clone --mirror|push --prune' "$MOCK_EVENTS" || fail 'Git ran for a non-private target'
 pass 'a hidden owner profile does not make a target private'
 
+fi
+
+if group 4; then
 # 7. Existing destination & --allow-existing + unconditional GIT_ALLOW_PROTOCOL=https
 reset_case
 if out="$(run owner/existing 2>&1)"; then fail 'existing destination allowed without flag'; fi
@@ -344,6 +448,9 @@ out="$(MOCK_LFS=yes run 'owner/repo owner/missing' 2>&1)" || fail 'LFS repo migr
 [[ "$out" == *'Git LFS attributes detected'* && "$out" == *'Warnings (1)'* ]] || fail 'missing LFS warning'
 pass 'warns and rolls up default_branch mismatch and Git LFS attributes'
 
+fi
+
+if group 5; then
 # 10. Empty source repo & for-each-ref failure
 reset_case
 out="$(EMPTY_REPO=yes run 'owner/repo owner/missing' 2>&1)" || fail 'empty repo create failed'
@@ -372,6 +479,9 @@ check_no_secrets
 [[ -z "$(ls -A "$SANDBOX/tmp")" ]] || fail 'temporary directories remain'
 pass 'batch continues after error, prints pasteable retry entry, protects secrets, and cleans up'
 
+fi
+
+if group 6; then
 # 12. Invalid entries & HTTP errors (including curl fail, max-filesize, invalid status, empty body)
 for entry in 'owner/private owner/existing' 'owner/invalid' 'owner/broken' 'owner/error' \
   'owner/repo other/missing' 'owner/repo owner/repo extra' '../repo' '-owner/repo' \
@@ -381,6 +491,10 @@ for entry in 'owner/private owner/existing' 'owner/invalid' 'owner/broken' 'owne
   ! grep -Eq 'POST|push --prune' "$MOCK_EVENTS" || fail "unsafe write for $entry"
   check_no_secrets
 done
+pass 'invalid entries and unsafe paths are rejected without writes'
+fi
+
+if group 7; then
 for pair in 'status301:renamed or moved' 'status401:expired' 'status403:scopes' 'status429:Rate limit'; do
   slug="${pair%%:*}"
   hint="${pair#*:}"
@@ -401,7 +515,7 @@ for flag in MOCK_CURL_FAIL MOCK_CURL_MAXSIZE MOCK_BAD_STATUS MOCK_EMPTY_BODY; do
     fail "accepted $flag"
   fi
 done
-pass 'invalid entries, HTTP hints, curl errors, max-filesize, invalid status, and empty body handled safely'
+pass 'HTTP hints, curl errors, max-filesize, invalid status, and empty body handled safely'
 
 # 13. TOCTOU checks (source public->private AND target private->public)
 reset_case
@@ -413,6 +527,9 @@ grep -q 'clone --mirror' "$MOCK_EVENTS" || fail 'expected a clone before target 
 ! grep -q 'push --prune' "$MOCK_EVENTS" || fail 'target visibility change allowed a push'
 pass 'source and target visibility TOCTOU changes block creation and push'
 
+fi
+
+if group 8; then
 # 14. Post-create validation failure, push failure, raw + Base64 + glob redaction
 reset_case
 if out="$(BAD_CREATE=yes run 'owner/internal owner/missing' 2>&1)"; then fail 'wrong target accepted'; fi
@@ -496,6 +613,9 @@ out="$(run --dry-run owner/repo owner/second owner/third 2>&1)" || fail 'batch p
 ) || fail 'SCRIPT_DIR did not resolve via BASH_SOURCE'
 pass 'batch shares account lookup (7 API calls) and SCRIPT_DIR resolves when sourced'
 
+fi
+
+if group 9; then
 # 17. Real Git offline mirror tests (via test-only git shim enabling file transport)
 reset_case
 cat > "$SANDBOX/realgit/git" <<'SHIM_GIT'
@@ -564,6 +684,48 @@ pass 'real Git atomic push leaves all refs intact on rejection'
 ) || fail 'credential helper hardening check failed'
 pass 'credential helper enforces https, host, and ignores inherited env vars'
 
-# 19. Python unit tests for lib/metadata.py (show output on failure)
+fi
+
+if group 10; then
+# 19. Milestone 1: --check is exclusive and dry-run renders mismatch before refusal.
+reset_case
+if out="$(run --check --dry-run 2>&1)"; then fail '--check accepted migration flags'; fi
+! grep -q 'https://' "$MOCK_EVENTS" || fail '--check flag validation happened after API calls'
+reset_case
+if out="$(run --dry-run 'owner/develop owner/existing' 2>&1)"; then fail 'dry run silently authorized an update'; fi
+[[ "$out" == *'Default branch differs'* ]] || fail 'dry-run omitted default branch mismatch'
+if out="$(run --dry-run 'owner/repo owner/existing' 2>&1)"; then fail 'dry-run authorized existing destination'; fi
+pass '--check rejects migration flags and dry-run shows branch mismatch before refusal'
+
+# Guided edit must collect a replacement destination, then confirm only that path.
+reset_case
+out="$(guided <<< $'owner/repo\n\nedit\nowner/missing\nowner/missing' 2>&1)" || fail 'guided edit flow failed'
+grep -q 'api/v1/repos/owner/missing' "$MOCK_EVENTS" || fail 'edited target was not looked up'
+grep -q 'POST .*"name":"missing"' "$MOCK_EVENTS" || fail 'edited target was not created'
+! grep -q 'api/v1/repos/owner/existing' "$MOCK_EVENTS" || fail 'unexpected original destination lookup'
+reset_case
+out="$(guided <<< $'owner/develop\nowner/existing\nedit\nowner/missing\nowner/missing' 2>&1)" || fail 'guided edit after warning failed'
+[[ "$out" != *'Warnings ('* ]] || fail 'summary kept a warning about the abandoned target'
+pass 'guided edit refreshes and confirms the replacement target'
+
+# All skips get an explicit zero-work summary. Retry output never overwrites prior runs.
+reset_case
+out="$(run --skip-existing 'owner/repo owner/existing' 2>&1)" || fail 'all-skipped batch failed'
+[[ "$out" == *'No repositories migrated'* ]] || fail 'all-skipped batch lacks zero-work headline'
+
+reset_case
+retry="$SANDBOX/retry list.txt"
+printf 'keep this line\n' > "$retry"
+if out="$(run --retry-file "$retry" owner/failgh 2>&1)"; then fail 'accepted existing retry file'; fi
+[[ "$(cat "$retry")" == 'keep this line' && ! -s "$MOCK_EVENTS" ]] || fail 'existing retry file not protected'
+retry="$SANDBOX/new retry.txt"
+if out="$(run --retry-file "$retry" 'owner/failgh owner/custom' 'owner/repo owner/missing' 2>&1)"; then
+  fail 'retry-file batch with failure returned success'
+fi
+[[ "$(cat "$retry")" == 'owner/failgh owner/custom' ]] || fail 'retry file overwrote or included successful entries'
+pass 'all-skipped summary and exclusive retry file contain accurate results'
+
+# 20. Python unit tests for lib/ (show output on failure)
 "$PYTHON_BIN" -I -m unittest discover -s "$ROOT/tests" -p 'test_*.py' || fail 'Python unit tests failed'
-pass 'Python metadata unit tests pass'
+pass 'Python unit tests pass'
+fi
