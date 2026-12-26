@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+- Limit the temporary clone to branches and tags, including tags outside branch history.
+- Preserve the arrow-key picker's page and filter when leaving review. Cache empty pages, and handle invalid row numbers without exiting.
+- Omit oversized Git output records so credential redaction cannot split a secret across output fragments.
+- Keep redirected Git transfers compatible with Bash versions that treat empty arrays as unset.
+
 - Added live Git transfer progress (`--progress` on interactive TTYs) routed through a streaming `\r`/`\n`-aware credential redaction filter in `lib/metadata.py` (`redact_stream`).
 
 ### Usability & DX

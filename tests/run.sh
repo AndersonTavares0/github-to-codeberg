@@ -129,7 +129,7 @@ elif [[ "$url" == *api.github.com/repos/* ]]; then
   elif [[ "$url" == *internal* ]]; then body='{"full_name":"owner/internal","private":false,"visibility":"internal","default_branch":"main"}';
   elif [[ "$url" == *broken* ]]; then body='{';
   elif [[ "$url" == *srcflip* ]]; then
-    if grep -q 'clone --mirror' "$MOCK_EVENTS"; then
+    if grep -q 'clone --bare' "$MOCK_EVENTS"; then
       body='{"full_name":"owner/srcflip","private":true,"default_branch":"main"}'
     else
       body='{"full_name":"owner/srcflip","private":false,"default_branch":"main"}'
@@ -162,7 +162,7 @@ elif [[ "$url" == *api/v1/repos/* ]]; then
     if [[ "$url" == *changing ]]; then
       code=200
       body='{"full_name":"owner/changing","private":true,"default_branch":"main"}'
-      if grep -q 'clone --mirror' "$MOCK_EVENTS"; then
+      if grep -q 'clone --bare' "$MOCK_EVENTS"; then
         body='{"full_name":"owner/changing","private":false,"default_branch":"main"}'
       fi
     fi
@@ -184,7 +184,7 @@ set -euo pipefail
 printf '%s\n' "$*" >> "$MOCK_EVENTS"
 printf 'PROTO=%s\n' "${GIT_ALLOW_PROTOCOL:-unset}" >> "$MOCK_EVENTS"
 case " $* " in
-  *' clone --mirror '*) mkdir -p "${!#}";;
+  *' clone --bare '*) mkdir -p "${!#}";;
   *' for-each-ref --format=%(refname) refs/heads refs/tags '*)
     if [[ "${EMPTY_REPO:-}" != yes ]]; then
       printf 'refs/heads/main\nrefs/heads/develop\n'
@@ -273,7 +273,7 @@ out="$(guided <<< $'owner/existing\n\nwrong' 2>&1)" || fail 'guided cancellation
 [[ "$out" == *'delete branches'* && "$out" == *'Canceled.'* ]] || fail 'missing update warning'
 out="$(guided <<< $'owner/repo\n' 2>&1)" || fail 'EOF on confirmation'
 [[ "$out" == *'Canceled.'* ]] || fail 'EOF did not cancel'
-! grep -Eq 'clone --mirror|POST |push --prune' "$MOCK_EVENTS" || fail 'writes without confirmation'
+! grep -Eq 'clone --bare|POST |push --prune' "$MOCK_EVENTS" || fail 'writes without confirmation'
 pass 'guided preview, retry, default target and cancellation are safe'
 
 reset_case
@@ -313,7 +313,7 @@ reset_case
 out="$(pick_test --tui --dry-run <<< $'1\n2\nr\n' 2>&1)" || fail 'line fallback preview failed'
 [[ "$out" == *'Would create: 1'* && "$out" == *'Would skip:   1'* ]] || fail 'picker plan'
 out="$(pick_test --pick <<< no 2>&1)" || fail 'selection cancellation'
-! grep -Eq 'POST |push --prune|clone --mirror' "$MOCK_EVENTS" || fail 'unconfirmed selection wrote'
+! grep -Eq 'POST |push --prune|clone --bare' "$MOCK_EVENTS" || fail 'unconfirmed selection wrote'
 out="$(pick_test --pick <<< 'migrate 2' 2>&1)" || fail 'confirmed picker batch'
 [[ "$(grep -c 'push --prune' "$MOCK_EVENTS")" == 1 ]] || fail 'picker updated existing target'
 check_no_secrets
@@ -384,11 +384,11 @@ pass 'dry-run checks both APIs without Git or POST and shows dry-run summary'
 
 reset_case
 out="$(run --skip-existing 'owner/private owner/existing' 2>&1)" || fail '--skip-existing failed'
-! grep -Eq 'clone --mirror|push --prune' "$MOCK_EVENTS" || fail 'Git ran for skipped repo'
+! grep -Eq 'clone --bare|push --prune' "$MOCK_EVENTS" || fail 'Git ran for skipped repo'
 [[ "$out" == *'Skipped: 1'* && "$out" == *'Warnings (1)'* && "$out" == *'PUBLIC target'* ]] || fail 'skip summary/warning missing'
 reset_case
 out="$(run --skip-existing 'owner/repo owner/halfdone' 2>&1)" || fail '--skip-existing failed on empty target'
-! grep -Eq 'clone --mirror|push --prune' "$MOCK_EVENTS" || fail 'Git ran for skipped empty target'
+! grep -Eq 'clone --bare|push --prune' "$MOCK_EVENTS" || fail 'Git ran for skipped empty target'
 [[ "$out" == *'EMPTY target'* && "$out" == *'Warnings (1)'* ]] || fail 'missing empty target warning'
 pass '--skip-existing skips existing targets and warns on private/public mismatch and empty targets'
 
@@ -396,7 +396,7 @@ reset_case
 if out="$(run --allow-existing 'owner/private owner/ownerhidden' 2>&1)"; then
   fail 'private source accepted for a non-private target of a hidden owner'
 fi
-! grep -Eq 'clone --mirror|push --prune' "$MOCK_EVENTS" || fail 'Git ran for a non-private target'
+! grep -Eq 'clone --bare|push --prune' "$MOCK_EVENTS" || fail 'Git ran for a non-private target'
 pass 'a hidden owner profile does not make a target private'
 
 fi
@@ -406,7 +406,7 @@ if group 4; then
 reset_case
 if out="$(run owner/existing 2>&1)"; then fail 'existing destination allowed without flag'; fi
 grep -q 'api/v1/repos/owner/existing' "$MOCK_EVENTS" || fail 'destination was not checked'
-! grep -Eq 'clone --mirror|push --prune' "$MOCK_EVENTS" || fail 'Git ran despite refusal'
+! grep -Eq 'clone --bare|push --prune' "$MOCK_EVENTS" || fail 'Git ran despite refusal'
 [[ "$out" == *'--dry-run --allow-existing'* ]] || fail 'missing copy-pasteable retry command'
 check_no_secrets
 pass 'existing destination requires explicit allow flag with retry hint'
@@ -416,7 +416,7 @@ out="$( (export GIT_ALLOW_PROTOCOL=file; run --allow-existing owner/existing) 2>
 grep -q 'push --prune --atomic' "$MOCK_EVENTS" || fail 'atomic push missing'
 grep -q '+refs/heads/\*:refs/heads/\*' "$MOCK_EVENTS" || fail 'heads refspec missing'
 grep -q '+refs/tags/\*:refs/tags/\*' "$MOCK_EVENTS" || fail 'tags refspec missing'
-grep -qx 'PROTO=https' < <(grep -A1 'clone --mirror' "$MOCK_EVENTS") || fail 'clone did not force GIT_ALLOW_PROTOCOL=https'
+grep -qx 'PROTO=https' < <(grep -A1 'clone --bare' "$MOCK_EVENTS") || fail 'clone did not force GIT_ALLOW_PROTOCOL=https'
 grep -qx 'PROTO=https' < <(grep -A1 'push --prune --atomic' "$MOCK_EVENTS") || fail 'push did not force GIT_ALLOW_PROTOCOL=https'
 check_no_secrets
 pass 'allow-existing uses atomic heads/tags refspecs and forces GIT_ALLOW_PROTOCOL=https'
@@ -523,7 +523,7 @@ if out="$(run 'owner/srcflip owner/missing' 2>&1)"; then fail 'source visibility
 ! grep -Eq 'POST|push --prune' "$MOCK_EVENTS" || fail 'created or pushed after source became private'
 reset_case
 if out="$(run --allow-existing 'owner/private owner/changing' 2>&1)"; then fail 'target visibility change ignored'; fi
-grep -q 'clone --mirror' "$MOCK_EVENTS" || fail 'expected a clone before target changed'
+grep -q 'clone --bare' "$MOCK_EVENTS" || fail 'expected a clone before target changed'
 ! grep -q 'push --prune' "$MOCK_EVENTS" || fail 'target visibility change allowed a push'
 pass 'source and target visibility TOCTOU changes block creation and push'
 
@@ -621,6 +621,12 @@ reset_case
 cat > "$SANDBOX/realgit/git" <<'SHIM_GIT'
 #!/usr/bin/env bash
 export GIT_ALLOW_PROTOCOL=file
+if [[ " $* " == *' clone --bare '* ]]; then
+  "$REAL_GIT" "$@" || exit $?
+  refs=$("$REAL_GIT" -C "${!#}" for-each-ref --format='%(refname)' refs/pull)
+  [[ -z "$refs" ]] || { printf 'Unexpected pull request refs in clone\\n' >&2; exit 1; }
+  exit 0
+fi
 exec "$REAL_GIT" "$@"
 SHIM_GIT
 chmod +x "$SANDBOX/realgit/git"
@@ -637,6 +643,8 @@ printf '*.bin filter=lfs diff=lfs merge=lfs -text\n' > "$SANDBOX/source/.gitattr
 "$REAL_GIT" -C "$SANDBOX/source" -c user.name=Test -c user.email=test@example.invalid commit -qm initial
 "$REAL_GIT" -C "$SANDBOX/source" branch topic
 "$REAL_GIT" -C "$SANDBOX/source" tag v1
+orphan=$(printf 'tag-only object' | "$REAL_GIT" -C "$SANDBOX/source" hash-object -w --stdin)
+"$REAL_GIT" -C "$SANDBOX/source" -c user.name=Test -c user.email=test@example.invalid tag -am 'Tag-only object' orphan "$orphan"
 "$REAL_GIT" -C "$SANDBOX/source" update-ref refs/pull/1/head refs/heads/main
 "$REAL_GIT" init -q --bare "$SANDBOX/target"
 "$REAL_GIT" -C "$SANDBOX/source" push -q "$SANDBOX/target" refs/heads/main:refs/pull/99/head

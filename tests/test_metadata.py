@@ -190,6 +190,15 @@ class TestMetadataExtract(unittest.TestCase):
             b"tail [REDACTED]",
         )
 
+    def test_redaction_discards_oversized_records_and_recovers(self):
+        secret = b"placeholder-credential"
+        out = io.BytesIO()
+        data = b"x" * 69624 + secret + b"\rnormal " + secret + b"\n" + b"x" * 70000
+        metadata.redact_stream(io.BytesIO(data), out, [secret.decode("ascii")])
+        self.assertEqual(out.getvalue(),
+                         b"[OMITTED: oversized Git output]\rnormal [REDACTED]\n"
+                         b"[OMITTED: oversized Git output]")
+
     def test_cli_output_exact_ascii_and_sanitized_errors(self):
         ok = subprocess.run(
             [sys.executable, "-I", SCRIPT, "source", "owner/repo"],

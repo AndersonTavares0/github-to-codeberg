@@ -51,6 +51,12 @@ def fetch_page(token, page):
     return repos
 
 
+def row_number(value):
+    if re.fullmatch(r"[0-9]{1,9}", value):
+        return int(value)
+    return 0
+
+
 def line_picker(login, token, input_fn=prompt, output=sys.stderr, selected=None):
     """Portable fallback; commands: filter, next, prev, toggle number, review, export, q."""
     pages, page, query = {}, 1, ""
@@ -59,11 +65,10 @@ def line_picker(login, token, input_fn=prompt, output=sys.stderr, selected=None)
     while True:
         if page not in pages:
             print("Loading GitHub page {}...".format(page), file=output)
-            items = fetch_page(token, page)
-            if not items and page > 1:
-                page -= 1
-                continue
-            pages[page] = items
+            pages[page] = fetch_page(token, page)
+        if not pages[page] and page > 1:
+            print("Already on the last page.", file=output)
+            page -= 1
         visible = [r for r in pages[page] if query.casefold() in r["full_name"].casefold()]
         print("\nGitHub repositories | page {} | filter={!r} | selected {}".format(
             page, query, len(selected)), file=output)
@@ -90,8 +95,8 @@ def line_picker(login, token, input_fn=prompt, output=sys.stderr, selected=None)
                 return result
         elif command.lower() in ("e", "export"):
             export_selection(selected, login, input_fn, output)
-        elif command.isdigit() and 1 <= int(command) <= len(visible):
-            repo = visible[int(command) - 1]
+        elif 1 <= row_number(command) <= len(visible):
+            repo = visible[row_number(command) - 1]
             if repo["full_name"] in selected:
                 del selected[repo["full_name"]]
             else:
@@ -126,8 +131,8 @@ def review(selected, login, input_fn=prompt, output=sys.stderr):
             return None
         else:
             parts = command.split()
-            if len(parts) == 3 and parts[0].lower() == "edit" and parts[1].isdigit():
-                idx, destination = int(parts[1]) - 1, parts[2]
+            if len(parts) == 3 and parts[0].lower() == "edit":
+                idx, destination = row_number(parts[1]) - 1, parts[2]
                 if 0 <= idx < len(rows) and valid_target(destination, login) and not any(
                         j != idx and row[1].casefold() == destination.casefold()
                         for j, row in enumerate(rows)):
@@ -174,9 +179,9 @@ def export_selection(selected, login, input_fn=prompt, output=sys.stderr):
         print("Export failed: {}".format(exc), file=output)
 
 
-def browse(screen, keys, token, selected, pages):
+def browse(screen, keys, token, selected, pages, position=None):
     """Return a command to the line-based review/export step."""
-    page, cursor, query = 1, 0, ""
+    page, cursor, query = position if position is not None else (1, 0, "")
     filtering = False
     while True:
         height, width = screen.getmaxyx()
@@ -225,7 +230,7 @@ def browse(screen, keys, token, selected, pages):
             filtering = True
         elif key in (keys.KEY_DOWN, keys.KEY_UP):
             cursor += 1 if key == keys.KEY_DOWN else -1
-        elif key == keys.KEY_RIGHT and len(pages[page]) == PER_PAGE:
+        elif key == keys.KEY_RIGHT and pages.get(page + 1) != []:
             page, cursor = page + 1, 0
         elif key == keys.KEY_LEFT:
             page, cursor = max(1, page - 1), 0
@@ -237,11 +242,14 @@ def browse(screen, keys, token, selected, pages):
             else:
                 selected[name] = repo
         elif key in (ord("r"), ord("e"), ord("q")):
+            if position is not None:
+                position[:] = [page, cursor, query]
             return chr(key)
 
 
 def screen_picker(login, token):
     selected, pages = {}, {}
+    position = [1, 0, ""]
     try:
         import curses
     except ImportError:
@@ -251,7 +259,7 @@ def screen_picker(login, token):
         saved = os.dup(1)
         try:
             os.dup2(2, 1)
-            command = curses.wrapper(browse, curses, token, selected, pages)
+            command = curses.wrapper(browse, curses, token, selected, pages, position)
         except curses.error:
             command = "lines"
         finally:

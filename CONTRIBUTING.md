@@ -27,13 +27,16 @@ shellcheck -x -S warning init.sh migrate.sh tests/run.sh
 bash tests/run.sh
 ```
 
-`bash tests/run.sh` runs both the offline shell integration tests and the Python unit tests (`tests/test_*.py`). Groups run in parallel, each in its own sandbox. Run one with `bash tests/run.sh 3`. Tests use fake credentials, simulated API responses, and temporary local Git repositories.
+`bash tests/run.sh` runs the offline Bash integration tests and Python unit tests. Groups run in parallel in separate sandboxes. Run a single group with `bash tests/run.sh 3`. The tests use fake credentials, simulated API responses, and temporary local repositories. The terminal test for the arrow-key picker runs on Unix and skips on Windows.
+
+For a change to migration safety, include a regression test that checks whether Git or either remote API receives a write. For interactive changes, cover the confirmation or cancellation path and the fallback when a terminal feature is unavailable.
 
 ## Pull requests
 
 - Explain the problem and the change in plain language.
 - Include relevant test or manual-check results.
 - Call out behavior changes and any limitations.
+- Update the README, technical guide, or changelog when the change affects usage or recovery.
 - Keep credentials and private repository data out of the diff.
 - Link a related issue when one exists.
 

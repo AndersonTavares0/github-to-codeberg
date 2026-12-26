@@ -98,6 +98,30 @@ class PickerTests(unittest.TestCase):
             picker.browse(screen, keys, "token", chosen, {})
         self.assertEqual(set(chosen), {"org/a"})
 
+    def test_line_picker_handles_non_numeric_keys_and_caches_last_page(self):
+        repo = {"full_name": "org/a", "private": False, "archived": False}
+        commands = iter(["\u00b2", "n", "n", "1", "r", "edit \u00b2 me/new", ""])
+        output = io.StringIO()
+        with mock.patch.object(picker, "fetch_page", side_effect=[[repo], []]) as fetch:
+            rows = picker.line_picker("me", "token", lambda _: next(commands), output)
+        self.assertEqual(rows, [("org/a", "me/a")])
+        self.assertEqual(fetch.call_count, 2)
+        self.assertIn("Already on the last page.", output.getvalue())
+
+    def test_review_returns_to_same_page_and_filter(self):
+        keys = mock.Mock(KEY_DOWN=258, KEY_UP=259, KEY_LEFT=260, KEY_RIGHT=261,
+                         KEY_BACKSPACE=263, A_BOLD=1, A_REVERSE=2)
+        screen = mock.Mock()
+        screen.getmaxyx.return_value = (12, 65)
+        screen.getch.side_effect = [261, ord("/"), ord("b"), 10, ord("r"), 32, ord("q")]
+        pages = {1: [{"full_name": "org/a", "private": False, "archived": False}],
+                 2: [{"full_name": "org/b", "private": False, "archived": False}]}
+        position, selected = [1, 0, ""], {}
+        self.assertEqual(picker.browse(screen, keys, "token", selected, pages, position), "r")
+        self.assertEqual(position, [2, 0, "b"])
+        picker.browse(screen, keys, "token", selected, pages, position)
+        self.assertEqual(set(selected), {"org/b"})
+
     def test_interrupted_response_is_reported(self):
         stderr = io.StringIO()
         with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "secret", "PICKER_SCREEN": "false"}), \

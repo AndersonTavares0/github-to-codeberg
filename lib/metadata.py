@@ -119,38 +119,46 @@ def build_branch_payload(branch):
 def redact_stream(in_stream, out_stream, secrets):
     """Stream lines and carriage-return progress updates while redacting secrets."""
     ordered = sorted({s.encode("utf-8") for s in secrets if s}, key=len, reverse=True)
+    limit = 65536
     buf = bytearray()
-    read_fn = getattr(in_stream, "read1", in_stream.read)
-    while True:
-        chunk = read_fn(4096)
-        if not chunk:
-            break
-        buf.extend(chunk)
-        start = 0
-        for i, byte in enumerate(buf):
-            if byte in (10, 13):  # '\n' or '\r'
-                segment = bytes(buf[start:i])
-                delim = bytes((byte,))
-                for secret in ordered:
-                    segment = segment.replace(secret, b"[REDACTED]")
-                out_stream.write(segment + delim)
-                out_stream.flush()
-                start = i + 1
-        if start:
-            del buf[:start]
-        if len(buf) > 65536:
+    oversized = False
+    read = getattr(in_stream, "read1", in_stream.read)
+    delimiter = re.compile(rb"[\r\n]")
+
+    def emit(ending):
+        if oversized:
+            segment = b"[OMITTED: oversized Git output]"
+        else:
             segment = bytes(buf)
             for secret in ordered:
                 segment = segment.replace(secret, b"[REDACTED]")
-            out_stream.write(segment)
-            out_stream.flush()
-            buf.clear()
-    if buf:
-        segment = bytes(buf)
-        for secret in ordered:
-            segment = segment.replace(secret, b"[REDACTED]")
-        out_stream.write(segment)
+        out_stream.write(segment + ending)
         out_stream.flush()
+
+    def append(fragment):
+        nonlocal oversized
+        if not oversized:
+            if len(buf) + len(fragment) <= limit:
+                buf.extend(fragment)
+            else:
+                # Never emit a partial record that could split a credential.
+                buf.clear()
+                oversized = True
+
+    while True:
+        chunk = read(4096)
+        if not chunk:
+            break
+        start = 0
+        for match in delimiter.finditer(chunk):
+            append(chunk[start:match.start()])
+            emit(match.group())
+            buf.clear()
+            oversized = False
+            start = match.end()
+        append(chunk[start:])
+    if buf or oversized:
+        emit(b"")
 
 
 def main(argv, stdin_bytes=None):

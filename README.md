@@ -3,9 +3,9 @@
 [![CI](https://github.com/AndersonTavares0/github-to-codeberg/actions/workflows/ci.yml/badge.svg)](https://github.com/AndersonTavares0/github-to-codeberg/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Mirror Git branches and tags from GitHub to Codeberg with Bash. Migrate one repository or process a batch file while preserving privacy settings and keeping tokens out of Git URLs and command arguments.
+Migrate Git branches and tags from GitHub to Codeberg. Preview the move, select repositories in a terminal, or run a batch.
 
-The tool transfers `refs/heads/*` and `refs/tags/*`. It warns when Git LFS attributes are detected (including in tags), sets the default branch on newly created destinations, and skips GitHub hidden refs (such as `refs/pull/*`). Issues, pull requests, settings, release assets, wikis, and LFS objects require separate migration.
+The temporary bare clone downloads branch and tag refs. GitHub pull request refs stay out of the clone and the push. The tool warns when it detects Git LFS attributes and attempts to set the default branch of newly created destinations. Issues, pull requests, settings, release assets, wikis, and LFS objects require separate migration.
 
 ## Quick start
 
@@ -20,7 +20,7 @@ bash init.sh
 Edit the generated `.env` file and set `GITHUB_TOKEN` and `CODEBERG_TOKEN`. Exported non-empty environment variables take precedence.
 
 - [GitHub token settings](https://github.com/settings/tokens) — fine-grained read-only **Contents** and **Metadata** (or classic `public_repo` / `repo`)
-- [Codeberg token settings](https://codeberg.org/user/settings/applications) — `write:user` and `write:repository`. Codeberg requires both to create a repository; `read:user` is enough when every destination already exists
+- [Codeberg token settings](https://codeberg.org/user/settings/applications) — use `write:user` and `write:repository` to create repositories and push. If every destination already exists, `read:user` is enough for account lookup. A push still needs `write:repository` and access to the target.
 
 Keep tokens out of version control and terminal logs. Use a trusted machine and Git configuration.
 
@@ -35,7 +35,7 @@ bash migrate.sh --interactive
 
 1. Paste a GitHub repository URL or enter `owner/repo`.
 2. Press Enter to use the suggested Codeberg destination under your authenticated login, or enter another path or Codeberg URL. Type `q` at either repository prompt to quit.
-3. Review the source, destination, visibility and action. To proceed, type the exact destination, such as `myuser/hello-world`. Press Enter to cancel.
+3. Review the source, destination, visibility and action. Type the exact destination, such as `myuser/hello-world`, to proceed. Type `edit` to change the destination and see a new plan, or press Enter to cancel.
 
 **Updating an existing destination can overwrite history and delete branches or tags.** In guided mode, typing the destination authorizes this update for one repository. Back it up first.
 
@@ -48,9 +48,9 @@ bash migrate.sh --pick --dry-run
 bash migrate.sh --pick
 ```
 
-The picker lists the GitHub repositories your token can read, with nothing selected. Enter a number to select or clear a repository, `n` and `p` to change page, and `f TEXT` to filter the current page. Enter `r` to review and rename destinations, or `e` to export the selection as a batch file. The real run starts only after you type `migrate` and the number of repositories, such as `migrate 3`.
+The picker starts with an empty selection. Enter a number to select or clear a repository, `n` or `p` to change page, and `f TEXT` to filter the current page. Enter `r` to review and rename destinations, or `e` to export the selection as a new batch file. Press Enter at the review prompt to submit the selection. A real run starts only after you type `migrate` and the number of repositories, such as `migrate 3`.
 
-**Existing destinations are always skipped in this mode.** Use `--tui` instead of `--pick` for arrow keys. It falls back to the numbered list on terminals without support, including Git Bash with Python for Windows.
+**Existing destinations are always skipped in this mode.** Use `--tui` for arrow keys. The picker keeps your page and filter when you return from review or export. It falls back to the numbered list on terminals without support, including Git Bash with Python for Windows.
 
 ### Direct commands and scripts
 
@@ -62,11 +62,11 @@ bash migrate.sh --dry-run "octocat/Hello-World myuser/hello-world"
 bash migrate.sh "octocat/Hello-World myuser/hello-world"
 ```
 
-You can also pass anchored HTTPS repository URLs (`https://github.com/owner/repo[.git]` for source and `https://codeberg.org/owner/repo[.git]` for target). `--check` confirms that both tokens are accepted, without needing a repository name; it does not test their scopes. `--dry-run` validates the queue and checks both APIs without cloning, creating, or pushing; it requires both tokens and cannot prove that a push will succeed.
+You can also paste HTTPS repository URLs from GitHub and Codeberg, with an optional `.git` suffix. Run `--check` on its own to verify that both services accept your tokens. A preview with `--dry-run` uses both APIs to inspect the repositories without cloning, creating, or pushing. Write permissions and server push rules are verified only during migration.
 
 ## Choose a destination
 
-- Outside guided mode, a single `owner/repo` uses the same path on both services.
+- In direct commands and batch files, a single `owner/repo` uses the same path on both services.
 - Missing repositories are created only in the authenticated Codeberg account. For an organization, create the repository first and verify its visibility.
 - New destinations inherit source privacy (`internal` GitHub repos are treated as private) and receive the source `default_branch` when present.
 - Existing destinations keep their visibility. Pushing a private source to a public destination is refused.
@@ -92,13 +92,15 @@ octocat/Spoon-Knife -> myuser/spoon-knife  # optional arrow syntax
 ```
 
 ```bash
-bash migrate.sh --dry-run --file repos.txt
+bash migrate.sh --dry-run --skip-existing --file repos.txt
 bash migrate.sh --skip-existing --file repos.txt
 ```
 
-Add `--retry-file failed.txt` to save failed entries to a new file. An existing file is never overwritten.
+Add `--retry-file failed.txt` to a real run to save failed entries. Choose a new path for each run. The CLI creates the file only when an entry fails. The file may contain private repository names.
 
-Syntax and duplicate destinations (with batch line numbers) are checked before any API call. During migration, a failed entry does not stop the queue, warnings are summarized at the end, failed entries are printed to stderr in pasteable `source target` format, and the command exits with status `1` if any entry fails. Use `--skip-existing` when re-running a partially failed batch without risking updates to already-migrated targets. It also skips a repository that was created but never received its push, and warns when that target is empty. If creation succeeded before a push failure, inspect the remote first — retrying now targets an existing repository and requires `--allow-existing`.
+The CLI checks batch syntax and duplicate destinations before reading either API. During migration, it continues after an entry fails and exits with status `1` if any entry failed.
+
+Use `--skip-existing` when retrying a batch with a mix of new and existing destinations. This also skips repositories created by a previous run whose push failed. If the summary reports an empty or incomplete destination, inspect it on Codeberg before authorizing an update for that individual repository. Keep the rest of the batch under `--skip-existing`.
 
 ## Troubleshooting
 
@@ -116,7 +118,7 @@ Syntax and duplicate destinations (with batch line numbers) are checked before a
 
 Set `NO_COLOR=1` to disable ANSI colors, or `TMPDIR=/path/with/space` to store temporary clones outside `/tmp`. Run `bash migrate.sh --help` for all options.
 
-See the [technical guide](docs/docs.md) for internals, the [project review](docs/review.md) for the audit snapshot, and the [changelog](CHANGELOG.md) for release notes.
+See the [technical guide](docs/docs.md) for internals, the [interaction plan](docs/interaction-plan.md) for design decisions, and the [changelog](CHANGELOG.md) for release notes.
 
 ## Project
 
